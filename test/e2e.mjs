@@ -13,10 +13,14 @@ const WebSocket = require("ws");
 const jpeg = require("jpeg-js");
 const SERVER = new URL("../server/index.js", import.meta.url).pathname;
 const PAGE = "http://127.0.0.1:18444/";
+const BROWSE_PAGE = PAGE + "?browse-fixture";
+const PORT = Number(process.env.BRIDGE_PORT ?? 17333);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const html = readFileSync(new URL("./test-page.html", import.meta.url));
-const http = createServer((req, res) => res.end(html)).listen(18444, "127.0.0.1");
+const http = createServer((req, res) => res.end(req.url === "/?browse-fixture"
+  ? '<title>Browse Fixture</title><body style="background:#f0f">Browse Fixture</body>'
+  : html)).listen(18444, "127.0.0.1");
 
 function mcpClient() {
   const p = spawn(process.execPath, [SERVER]);
@@ -43,7 +47,7 @@ function mcpClient() {
 // (display emulation, extension version and reload).
 function raw(msg, { wait = true } = {}) {
   return new Promise((res, rej) => {
-    const ws = new WebSocket("ws://127.0.0.1:17333", { headers: { "x-bridge-peer": "1" } });
+    const ws = new WebSocket(`ws://127.0.0.1:${PORT}`, { headers: { "x-bridge-peer": "1" } });
     ws.on("open", () => { ws.send(JSON.stringify({ id: 1, ...msg })); if (!wait) res(null); });
     ws.on("message", (d) => { const m = JSON.parse(d); ws.close(); m.error ? rej(new Error(m.error)) : res(m.result); });
     ws.on("error", rej);
@@ -99,6 +103,39 @@ const val = (id) => js(`document.getElementById("${id}").value`);
 const computer = (args) => call("computer", { tabId, ...args });
 const selectAll = process.platform === "darwin" ? "cmd+a" : "ctrl+a";
 
+// Opt-in with a disposable Chrome so a normal run never attaches a debugger
+// to the person's own tab. Select BROWSE_PAGE in that browser before this check.
+if (process.argv.includes("--browse-only")) {
+  let decoy;
+  try {
+    for (let i = 0; i < 10 && !personsTab; i++) {
+      personsTab = (await raw({ type: "tabs.list" }).catch(() => [])).find((t) => t.active && t.url === BROWSE_PAGE && t.title === "Browse Fixture");
+      if (!personsTab) await sleep(1000);
+    }
+    if (!personsTab) throw new Error(`Select ${BROWSE_PAGE} in the disposable Chrome while this suite is starting.`);
+    const front0 = frontApp();
+    decoy = JSON.parse((await call("tabs_create", { profile: personsTab.profile })).txt).tabId;
+    await call("navigate", { tabId: decoy, url: PAGE });
+    const browse = await c.rpc("prompts/get", { name: "browse", arguments: { request: "describe the page" } });
+    const messages = browse.result?.messages;
+    const metadata = JSON.parse(messages?.[0]?.content.text.match(/^User request: describe the page\n\nCurrent tab: (.+)$/)?.[1] ?? "{}");
+    check("browse supplies the request and the selected tab, not the last tab worked in", metadata.tabId === personsTab.tabId &&
+      metadata.profile === personsTab.profile && metadata.title === "Browse Fixture" && metadata.url === BROWSE_PAGE, browse.error?.message);
+    const img = messages?.find((m) => m.content.type === "image")?.content;
+    const pixels = img && locate(img, magenta);
+    check("browse returns JPEG pixels from the selected fixture", img?.mimeType === "image/jpeg" && pixels.n > pixels.width * pixels.height / 8);
+    check("browse leaves the selected tab and foreground app unchanged", (await tabInfo(personsTab.tabId))?.active && (await tabInfo(decoy))?.active === false && frontApp() === front0);
+  } catch (e) {
+    check("browse smoke test", false, e.message);
+  } finally {
+    if (decoy != null) await call("tabs_close", { tabId: decoy });
+    c.p.kill();
+    http.close();
+  }
+  console.log(`\nbrowse only: ${pass} passed, ${fail} failed`);
+  process.exit(fail ? 1 : 0);
+}
+
 try {
   section("connection");
   let ctx;
@@ -139,6 +176,8 @@ try {
   check("the new tab opens in the person's window without taking focus", personsTab != null && frontApp() === front0, front0 ?? "not macOS: focus check skipped");
   // The person keeps the tab they were looking at: the new one opens behind it.
   check("tabs_create opens in the background", mine?.active === false);
+  const current = await raw({ type: "tabs.current", tabId });
+  check("Chrome reports the selected tab in the last-focused window, not the new background tab", current?.tabId === personsTab?.tabId);
   // From here on, the person's tab must stay the active one in its window.
   // A poll names the check during which it stopped being, and the last check
   // of the run reports it: nothing in this suite may take the foreground.

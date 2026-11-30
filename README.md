@@ -2,7 +2,7 @@
 
 A Chrome extension plus a local MCP server that lets AI agents (Antigravity, Claude Code, or any other) control your real, logged-in Chrome. You can think of it as an open source alternative to Claude for Chrome, built a slightly different way.
 
-- **Everything stays local.** Extension ↔ localhost WebSocket ↔ MCP server, no third-party relay, no accounts.
+- **The bridge connection is local.** Extension ↔ localhost WebSocket ↔ MCP server, no third-party relay, no accounts.
 - **Any MCP client can drive it**, not just one product.
 - **The codebase is deliberately small**: two files. The extension is one background script acting as a thin relay into Chrome; the MCP server is one file holding all the logic, talking to the extension over the local WebSocket.
 - **The tool names and input shapes are kept consistent with Claude for Chrome's.** The implementation is independent.
@@ -38,6 +38,10 @@ Known gaps: no per-origin allowlist or confirmations yet. `read_page` and `find`
 2. In Chrome, open `chrome://extensions`, turn on Developer mode, click "Load unpacked" and pick the `extension/` folder. The extension only reaches tabs in the Chrome profile it is loaded in; load it in each profile the agent should be able to use.
 3. Register the server with your MCP client, e.g. `claude mcp add -s user browser-bridge -- node <repo>/server/index.js`
 
+### Start with the current page in OpenCode
+
+With the MCP server registered as `browser-bridge`, type `/browser-bridge:browse describe the page`. OpenCode attaches the selected tab's metadata and a viewport screenshot from the last-focused Chrome window before the model starts. It doesn't switch tabs or list your other tabs. The extension must be loaded in the target Chrome profile. The screenshot is sent to the model as part of your message; choose an image-capable model.
+
 ### Updating
 
 Loading the extension is the only time you need `chrome://extensions`. After that, run these from `server/`:
@@ -50,5 +54,4 @@ The one exception: if an edit breaks the extension so badly that it can't start,
 
 ## Testing
 
-`npm test` in `server/` runs two suites. `test:relay` needs no browser: fake extensions on a separate port exercise the connection layer (relay, takeover, disconnects, origin check, profiles). `test:e2e` drives all 12 tools through the real extension and Chrome against an instrumented local page, asserting effects by reading page state back; it reloads the extension from disk first. [TESTING.md](TESTING.md) has what is covered and the log of what testing found.
-
+`npm test` in `server/` runs two suites. `test:relay` needs no browser: fake extensions on a separate port exercise the connection layer and the `browse` prompt. `test:e2e` drives all 13 tools through the real extension and Chrome against an instrumented local page, asserting effects by reading page state back; it reloads the extension from disk first. [TESTING.md](TESTING.md) has what is covered and the log of what testing found.

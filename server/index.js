@@ -503,9 +503,9 @@ async function waitForLoad(tabId) {
   }
 }
 
-// ---- tools ----------------------------------------------------------------
+// ---- prompts and tools ----------------------------------------------------
 const server = new McpServer({ name: "browser-bridge", version }, {
-  instructions: "Browser Bridge works in the user's own Chrome. Call tabs_context first to see what tabs exist. Tabs you open sit in a 🌉 tab group; call done when the browser part of a task is complete so the group shows the user its tabs are free.",
+  instructions: "Browser Bridge works in the user's own Chrome. Use the tab ID supplied by the browse prompt or returned by tabs_create. If you need to discover other tabs or profiles, call tabs_context. Tabs you open sit in a 🌉 tab group; call done when the browser part of a task is complete so the group shows the user its tabs are free.",
 });
 const text = (t) => ({ content: [{ type: "text", text: typeof t === "string" ? t : JSON.stringify(t, null, 1) }] });
 function withNotices(tabId, result) {
@@ -529,9 +529,37 @@ const tabIdParam = z.number().describe("Tab ID to act on. Use tabs_context first
 const refParam = z.string().describe('Element reference ID from the read_page or find tools (e.g., "ref_1", "ref_2")');
 
 const controllable = (url) => /^(https?|file):/.test(url) && !/^https:\/\/(chromewebstore\.google\.com|chrome\.google\.com\/webstore)/.test(url);
+const getTabs = () => upstream ? call({ type: "tabs.list" }) : listTabs();
 
-tool("tabs_context", "Get context information about all open tabs in the user's Chrome: tab IDs, titles, URLs, which tab is active, and which Chrome profile each tab belongs to. Call this before other browser tools so you know what tabs exist, and call done when you have finished with the browser. Tabs marked controllable: false (browser pages like chrome://) can be seen but not read or acted on. When several profiles are listed, each has its own sign-ins: work in the tab, or create a tab in the profile, whose sign-ins fit the task.", {}, async () => {
-  const tabs = upstream ? await call({ type: "tabs.list" }) : await listTabs();
+server.registerPrompt("browse", {
+  description: "Start with the selected tab in the last-focused Chrome window and a screenshot.",
+  argsSchema: { request: z.string().trim().min(1).describe("What to do with the selected tab") },
+}, async ({ request }) => {
+  const answers = await broadcast({ type: "tabs.current" }).catch((error) => {
+    if (!error.message.includes("unknown message type tabs.current")) throw error;
+    throw new Error("The browse prompt needs Browser Bridge extension 0.9.0 or newer. Run npm run reload from server/ and retry.");
+  });
+  const tabs = await getTabs();
+  const candidates = answers.filter(Boolean).sort((a, b) => b.focusedAt - a.focusedAt);
+  const focused = candidates.filter((t) => t.focused);
+  let current;
+  if (focused.length === 1) current = focused[0];
+  // With Chrome in the background, don't guess if a profile failed to answer.
+  else if (!focused.length && answers.length >= new Set(tabs.map((t) => t.profile)).size) {
+    if (candidates.length === 1 || candidates[0]?.focusedAt > candidates[1]?.focusedAt) current = candidates[0];
+  }
+  if (!current) throw new Error("Could not tell which Chrome window was last focused. Focus the intended Chrome window and retry.");
+  const target = tabs.find((t) => t.tabId === current.tabId && t.active);
+  if (!target) throw new Error("The selected Chrome tab changed. Retry the browse command.");
+  const { tabId, windowId, profile, title, url } = target;
+  if (!controllable(url)) throw new Error("Browser Bridge cannot capture this tab. Select a normal web page in Chrome and retry.");
+  const context = `User request: ${request}\n\nCurrent tab: ${JSON.stringify({ tabId, windowId, profile, title, url })}`;
+  const { content } = withNotices(tabId, await screenshot(tabId));
+  return { messages: [...text(context).content, ...content].map((content) => ({ role: "user", content })) };
+});
+
+tool("tabs_context", "Discover open tabs and profiles in the user's Chrome: tab IDs, titles, URLs, and which tab is active in each window. Not needed when you already have the tab ID. Call done when you have finished with the browser. Tabs marked controllable: false (browser pages like chrome://) can be seen but not read or acted on. When several profiles are listed, each has its own sign-ins: work in the tab, or create a tab in the profile, whose sign-ins fit the task.", {}, async () => {
+  const tabs = await getTabs();
   const result = text(tabs.map((t) => ({ ...t, controllable: controllable(t.url) })));
   const profiles = [...new Set(tabs.map((t) => t.profile))];
   if (profiles.length > 1) result.content.push({ type: "text", text: `${profiles.length} Chrome profiles are connected (${profiles.join(", ")}), each signed in to its own accounts. Choose by what the task needs; tabs_create takes a profile.` });
@@ -556,7 +584,7 @@ const profileOf = async (tabId) => (tabId == null ? null : upstream ? (await cal
 tool("done", "Tell the user you have finished with the browser: the 🌉 tab group turns from active or idle to done, in every profile. Call it once the browser part of a task is complete, so the user can see the tabs are free to look at or close. Working in a tab again turns the group active.", {}, async () =>
   text((await broadcast({ type: "groups.done" }))[0]));
 
-tool("tabs_close", "Close a tab by its tab ID. Get valid IDs from tabs_context.", { tabId: tabIdParam }, async ({ tabId }) => {
+tool("tabs_close", "Close a tab by its tab ID. Call tabs_context if you need to find the ID.", { tabId: tabIdParam }, async ({ tabId }) => {
   await silencePrompt(tabId); // closing is leaving; the extension also accepts a prompt that shows regardless
   try {
     return text(await call({ type: "tabs.close", tabId }, 10000));

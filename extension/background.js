@@ -201,9 +201,25 @@ async function watchOwnConsole(on) {
 }
 
 // ---- commands --------------------------------------------------------------
+const focusKey = (windowId) => `focus:${windowId}`;
+// Chrome reports the last-focused window per profile. Keep the time across
+// worker suspensions so the server can compare profiles when Chrome is behind
+// another app. Losing OS focus does not change the last Chrome window.
+chrome.windows.onFocusChanged.addListener((id) => {
+  if (id !== chrome.windows.WINDOW_ID_NONE) chrome.storage.session.set({ [focusKey(id)]: Date.now() }).catch(() => {});
+});
+chrome.windows.onRemoved.addListener((id) => chrome.storage.session.remove(focusKey(id)).catch(() => {}));
+
 const commands = {
   // tabs
   "tabs.list": async () => (await chrome.tabs.query({})).map((t) => ({ tabId: t.id, windowId: t.windowId, groupId: t.groupId, title: t.title, url: t.url, active: t.active })),
+  "tabs.current": async () => {
+    const w = await chrome.windows.getLastFocused({ populate: true }).catch(() => null);
+    const selected = w?.tabs?.find((t) => t.active);
+    if (!selected) return null;
+    const key = focusKey(w.id);
+    return { tabId: selected.id, focused: w.focused, focusedAt: (await chrome.storage.session.get(key))[key] ?? 0 };
+  },
   "tabs.create": async ({ url, active = true, windowId, nearTabId }) => {
     // Open in the window of the tab the agent last worked in, not in whichever
     // window happens to have focus.

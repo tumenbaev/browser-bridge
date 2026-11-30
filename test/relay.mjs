@@ -72,8 +72,9 @@ class FakeExt {
       if (!this.answer) return;
       if (this.silentOn === m.type) return;
       if (m.type === "cdp" && this.cdpReply) return this.ws.send(JSON.stringify({ id: m.id, result: this.cdpReply(m) }));
+      if (m.type === "tabs.current" && this.current === undefined) return this.ws.send(JSON.stringify({ id: m.id, error: "unknown message type tabs.current" }));
       if (m.type === "version" && !this.version) return this.ws.send(JSON.stringify({ id: m.id, error: "unknown message type version" })); // like a pre-0.6 extension
-      const result = m.type === "tabs.list" ? [{ tabId: this.tabId, title: this.name, url: `https://fake/${this.name}`, active: true }] : m.type === "version" ? { version: this.version } : m.type === "tabs.create" ? { tabId: this.tabId * 10 } : { ok: true };
+      const result = m.type === "tabs.list" ? [{ tabId: this.tabId, windowId: this.tabId, title: this.name, url: this.url ?? `https://fake/${this.name}`, active: true }] : m.type === "tabs.current" ? this.current : m.type === "version" ? { version: this.version } : m.type === "tabs.create" ? { tabId: this.tabId * 10 } : { ok: true };
       this.ws.send(JSON.stringify({ id: m.id, result }));
     });
     return this;
@@ -114,6 +115,11 @@ try {
   one.version = "99.0.0";
   check("current extension is not", !(await a.tabsContext()).all.includes("older than"));
 
+  const browse = (client) => client.rpc("prompts/get", { name: "browse", arguments: { request: "describe the page" } });
+  const prompts = (await a.rpc("prompts/list")).result?.prompts;
+  check("browse is discoverable with one required request argument", prompts?.some((p) => p.name === "browse" && p.arguments?.length === 1 && p.arguments[0].name === "request" && p.arguments[0].required));
+  check("browse explains when the extension is too old", (await browse(a)).error?.message.includes("npm run reload"));
+
   one.cdpReply = () => ({ result: { type: "number", value: 2 }, __bridgeNotices: [{ kind: "dialog", dialogType: "confirm", message: "Delete everything?", accepted: false }] });
   const noted = await a.tool("javascript_tool", { action: "javascript_exec", tabId: 1, text: "1 + 1" });
   check("extension notices reach the tool result", noted.txt === "2" && noted.all.includes('confirm dialog ("Delete everything?")') && noted.all.includes("window.confirm"), noted.all.slice(0, 120));
@@ -140,6 +146,26 @@ try {
   one.got = []; two.got = [];
   await b.tool("javascript_tool", { action: "javascript_exec", tabId: 2, text: "1" });
   check("a command reaches the profile that owns its tab (via a peer)", two.got.includes("cdp") && !one.got.includes("cdp"), `one=${one.got} two=${two.got}`);
+
+  one.current = { tabId: 1, focused: false, focusedAt: 0 };
+  two.current = { tabId: 2, focused: false, focusedAt: 0 };
+  one.got = []; two.got = [];
+  check("ambiguous browse fails without taking a screenshot", (await browse(b)).error?.message.includes("Focus the intended Chrome window") && !one.got.includes("cdp") && !two.got.includes("cdp"));
+  const viewport = { result: { value: { sx: 0, sy: 0, w: 800, h: 600, dpr: 1 } } };
+  one.cdpReply = (m) => m.method === "Page.captureScreenshot" ? { data: "b25l" } : viewport;
+  two.cdpReply = (m) => m.method === "Page.captureScreenshot" ? { data: "dHdv" } : viewport;
+  two.current.focusedAt = 20;
+  const snap = (await browse(b)).result?.messages?.map((m) => m.content);
+  check("browse through a peer includes the request, one last-focused tab, and that tab's image", snap?.length === 2 &&
+    snap[0].text === 'User request: describe the page\n\nCurrent tab: {"tabId":2,"windowId":2,"profile":"profile-2","title":"two","url":"https://fake/two"}' &&
+    snap[1].type === "image" && snap[1].mimeType === "image/jpeg" && snap[1].data === "dHdv" && !one.got.includes("cdp"));
+  one.current.focused = true;
+  check("browse prefers the focused window to an older focus record", (await browse(a)).result?.messages[1]?.content.data === "b25l");
+  one.url = "chrome://settings/";
+  one.got = []; two.got = [];
+  check("browse refuses a restricted tab without substituting another", (await browse(a)).error?.message.includes("cannot capture this tab") && !one.got.includes("cdp") && !two.got.includes("cdp"));
+  one.url = undefined;
+
   one.got = []; two.got = [];
   const made = await a.tool("tabs_create", { profile: "profile-1" });
   check("tabs_create targets the named profile", one.got.includes("tabs.create") && !two.got.includes("tabs.create") && made.txt.includes("10"), `one=${one.got} two=${two.got} ${made.txt}`);

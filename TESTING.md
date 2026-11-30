@@ -4,7 +4,7 @@ How this repo is tested, and a log of what testing found. Newest first.
 
 ## The two suites
 
-`npm test` in `server/` runs both. Current state: relay 23/23, e2e 129/129 (one skipped while another session owns the port). Relay takes about 30s, e2e about 45s; each aborts itself past 2 or 3 minutes, naming the last check that passed.
+`npm test` in `server/` runs both. Latest: relay 33/33, e2e 130/130 (one skipped while another session owns the port), 65s total. Relay takes about 30s, e2e about 45s; each aborts itself past 2 or 3 minutes, naming the last check that passed.
 
 **`test:relay`** needs no browser: fake extensions talk to real server processes on a separate port.
 
@@ -13,6 +13,7 @@ How this repo is tested, and a log of what testing found. Newest first.
 - No extension: clear error after 12s, not a hang. Drops mid-call fail in milliseconds
 - Server exits when its client goes away (no orphans)
 - Two profiles: both listed with profile labels, a command reaches the profile owning its tab, `tabs_create` targets a profile, a label survives a reconnect, one closing leaves the other
+- **`browse` MCP prompt**: discovery, request text, the correct profile's image through a peer, ambiguous and restricted tabs not captured, old extension error
 - Notices reach the tool result once, including through a peer
 - Outdated extension is called out; a stuck `tabs_close` explains itself after 10s
 
@@ -29,12 +30,15 @@ How this repo is tested, and a log of what testing found. Newest first.
 - **Navigation**: held at an unsaved-changes prompt, through it with `force`, back/forward, stale refs rejected, unreachable URL, recovery
 - **Error paths**: every `computer` action's bad arguments, unknown tabs, page exceptions
 - **Hidden tabs**: a click on a covered tab is fast and reports the switch; reading needs no switch
+- **`browse` target**: Chrome reports the selected tab, not a new background tab. For the JPEG check, run `npm run test:e2e -- --browse-only` with a disposable Chrome and select `http://127.0.0.1:18444/?browse-fixture` during startup. This checks the returned pixels against the fixture without the default suite attaching to your selected page.
 - **Sessions**: a second server acts on the same tab; a reply for a dead connection is withheld
 - **The extension itself**: popup and about page render; no errors logged and nothing printed to its console all run, including a stretch with no server; a refused `fetch` is silent
 
 Not covered: `read_page`/`find` inside iframes (not implemented); service worker suspension (can't be forced); two real profiles (fake ones only); Windows/Linux; real sites. About one run in ten dies with a `computer` timeout; the suite names where.
 
-## Log (all 2026-09-21)
+## Log
+
+**OpenCode starts with the current tab.** Before the change, `prompts/get` returned Method not found against a live Chrome connection. Afterward, the prompt returned the selected fixture's metadata and JPEG even after Bridge worked in a background tab; the selected tab and foreground app were unchanged. The opt-in Chrome check passed 3/3, and OpenCode's command tests passed 13/13.
 
 **"Leave site?" prompts brought the tab forward.** The suite kept flashing a tab over the person's work even with the foreground check gone. A watchdog polling the active tab every 250ms named the moment: the unsaved-changes checks. Measured on a background tab: the moment Chrome shows a beforeunload prompt it makes that tab the active one, before the extension's answer arrives. So the prompt must never show. The server now asks the page first, by dispatching a beforeunload event that unloads nothing and watching for `preventDefault`, a set `returnValue` or a legacy handler's return value, and only when the page has had a user gesture (Chrome prompts for no other page). A plain `navigate` is held back on that answer alone; a forced one and `tabs_close` first silence the page by patching `BeforeUnloadEvent.prototype` and clearing `onbeforeunload`, which was measured to leave the tab in the background and land on the new page. Tried and rejected: a capture listener that stops propagation runs last, not first, at the window; `getEventListeners` is not in the command line API through `chrome.debugger`, and `DOMDebugger.getEventListeners` returns no handler objects there. Found on the way: the silenced document comes back from the back/forward cache still silenced and still "active", so the probe checks for its own patch. Not covered: a link the agent clicks on a guarded page, which still prompts and still brings the tab forward.
 
