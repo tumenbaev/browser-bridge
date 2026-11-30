@@ -4,7 +4,7 @@ How this repo is tested, and a log of what testing found. Newest first.
 
 ## The two suites
 
-`npm test` in `server/` runs both. Latest: relay 33/33, e2e 130/130 (one skipped while another session owns the port), 65s total. Relay takes about 30s, e2e about 45s; each aborts itself past 2 or 3 minutes, naming the last check that passed.
+`npm test` in `server/` runs both. Latest: relay 33/33, e2e 132/132 (one skipped while another session owns the port), 65s total. Relay takes about 30s, e2e about 45s; each aborts itself past 2 or 3 minutes, naming the last check that passed.
 
 **`test:relay`** needs no browser: fake extensions talk to real server processes on a separate port.
 
@@ -19,7 +19,7 @@ How this repo is tested, and a log of what testing found. Newest first.
 
 **`test:e2e`** drives all 13 tools through the real extension and Chrome, against a local page that records every event it receives. It asserts effects (page state, timing, OS windows), reloads the extension from disk first, and works in the Chrome window you are using: its tabs open in the background and stay there, and nothing it does takes the foreground: a watchdog polls the active tab of your window throughout and names the check during which it changed. Not covered: `tabs_create` with `active: true`, which would flash a tab over what you are doing on every run, and `tabs_create` making a window when Chrome has none open, which would need all your windows closed.
 
-- **read_page / find / get_page_text**: filters, depth, truncation, subtree focus, ranking, no duplicate hits, no-match message
+- **read_page / find / get_page_text**: filters, depth, subtree focus, tree and text past 50,000 characters, ranking, no duplicate hits, no-match message
 - **Clicks**: by ref and by pixel, the pixel found by decoding the screenshot; single, double, triple, right, modifiers; on an emulated 2x display; on a scrolled page
 - **Keyboard**: type, key repeat, select-all, sequences, Tab, Enter submits, multi-line unicode
 - **form_input**: text, number, textarea, checkbox, radio, select by text and value, contenteditable, failure messages
@@ -37,6 +37,8 @@ How this repo is tested, and a log of what testing found. Newest first.
 Not covered: `read_page`/`find` inside iframes (not implemented); service worker suspension (can't be forced); two real profiles (fake ones only); Windows/Linux; real sites. About one run in ten dies with a `computer` timeout; the suite names where.
 
 ## Log
+
+**Long page reads.** Both tools used to omit the final paragraph of a long article. The Chrome suite now checks that `read_page` and `get_page_text` return that paragraph past character 50,000 without a size parameter.
 
 **OpenCode starts with the current tab.** Before the change, `prompts/get` returned Method not found against a live Chrome connection. Afterward, the prompt returned the selected fixture's metadata and JPEG even after Bridge worked in a background tab; the selected tab and foreground app were unchanged. The opt-in Chrome check passed 3/3, and OpenCode's command tests passed 13/13.
 

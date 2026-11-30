@@ -223,8 +223,6 @@ try {
   check("read_page interactive", inter.includes("button") && !inter.includes("heading"));
   const d0 = (await call("read_page", { tabId, depth: 0 })).txt;
   check("read_page depth=0", d0.includes("RootWebArea") && !d0.includes("Click me"));
-  const clipped = (await call("read_page", { tabId, max_chars: 200 })).txt;
-  check("read_page max_chars", clipped.includes("truncated") && clipped.length < 400);
   const refIn = (tree, label) => tree.split("\n").find((l) => l.includes(label))?.match(/\[(ref_\d+)\]/)?.[1];
   const ref = (label) => refIn(inter, label);
   const focus = (await call("read_page", { tabId, ref_id: ref('"Test select"') })).txt;
@@ -238,7 +236,17 @@ try {
   check("find no match", (await call("find", { query: "zqxwv nonexistent widget", tabId })).txt.includes("No elements matched"));
 
   check("get_page_text", (await call("get_page_text", { tabId })).txt.includes("Bridge Test Page"));
-  check("get_page_text max_chars", (await call("get_page_text", { tabId, max_chars: 20 })).txt.includes("truncated"));
+  const schemas = (await c.rpc("tools/list", {})).result.tools;
+  for (const name of ["read_page", "get_page_text"]) {
+    check(`${name} has no max_chars parameter`, !("max_chars" in schemas.find((t) => t.name === name).inputSchema.properties));
+  }
+  await js(`document.body.insertAdjacentHTML("afterbegin", "<article id='long-read'>" +
+    ("<p>" + "abcdefghij".repeat(10) + "</p>").repeat(510) + "<p>End of long read</p></article>")`);
+  for (const name of ["read_page", "get_page_text"]) {
+    const result = await call(name, { tabId });
+    check(`${name} returns content past 50,000 characters`, !result.err && result.txt.indexOf("End of long read") > 50000);
+  }
+  await js(`document.getElementById("long-read").remove()`);
 
   section("clicks by element ref");
   const btn = ref('"Click me"');

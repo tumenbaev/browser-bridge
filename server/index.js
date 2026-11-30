@@ -636,10 +636,9 @@ tool("read_page", "Get an accessibility tree representation of the page: a struc
   filter: z.enum(["interactive", "all"]).optional().describe('"interactive" for buttons/links/inputs only, "all" for every element (default: all)'),
   depth: z.number().optional().describe("Maximum tree depth to traverse (default: 15). Use a smaller depth if output is too large."),
   ref_id: z.string().optional().describe("Reference ID of a parent element: return only that element and its children. Use to focus on part of a large page."),
-  max_chars: z.number().optional().describe("Maximum characters for output (default: 50000)."),
-}, async ({ tabId, filter, depth, ref_id, max_chars }) => {
+}, async ({ tabId, filter, depth, ref_id }) => {
   const tree = buildTree(tabId, await axNodes(tabId), { filter: filter ?? "all", depth: depth ?? 15, refRoot: ref_id ?? null });
-  return text(clip(tree, max_chars ?? 50000, "Pass a larger max_chars, or use depth/ref_id/filter to focus."));
+  return text(tree);
 });
 
 tool("find", 'Find elements on the page by describing them: purpose (e.g. "search bar", "login button") or text content. Returns up to 20 matching elements with reference IDs usable with other tools.', {
@@ -703,10 +702,9 @@ tool("form_input", "Set the value of a form element by its reference ID from rea
 
 tool("get_page_text", "Extract the page's text content as plain text, prioritizing article/main content. Ideal for reading articles and text-heavy pages.", {
   tabId: tabIdParam,
-  max_chars: z.number().optional().describe("Maximum characters for output (default: 50000)."),
-}, async ({ tabId, max_chars }) => {
+}, async ({ tabId }) => {
   const r = await evalJs(tabId, `(document.querySelector("article") ?? document.querySelector("main") ?? document.body)?.innerText ?? ""`);
-  return text(clip(String(r.value ?? ""), max_chars ?? 50000, "Pass a larger max_chars to get more."));
+  return text(r.value ?? "");
 });
 
 tool("javascript_tool", "Execute JavaScript in the page's context: it can read and modify the DOM, call page functions and use page variables. The result of the last expression is returned (top-level await works); write the expression you want rather than `return ...`.", {
