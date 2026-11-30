@@ -36,7 +36,8 @@ function mcpClient() {
     return { txt: texts[0] ?? "", all: texts.join("\n"), img: r.result?.content?.find((x) => x.type === "image"), err: !!(r.result?.isError || r.error), rpcErr: r.error?.message };
   };
   c.init = async () => {
-    await c.rpc("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "e2e", version: "0" } });
+    const init = await c.rpc("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "e2e", version: "0" } });
+    c.instructions = init.result.instructions;
     p.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
     return c;
   };
@@ -190,30 +191,22 @@ try {
   watchdog.unref();
   // The person can tell the agent's tabs from their own: they sit in a "🌉" group.
   const group = await groupInfo(mine?.groupId);
-  check("the new tab is in the 🌉 group of its window", group?.title?.startsWith("🌉") && group.windowId === mine.windowId, JSON.stringify(group));
+  check("the new tab is in the 🌉 group of its window", group?.title === "🌉" && group.windowId === mine.windowId, JSON.stringify(group));
   check("the person's own tab is not pulled into it", personsTab?.groupId !== group?.groupId);
   // Nothing in this suite ever takes the foreground: `tabs_create` with
   // active: true is deliberately not exercised, since the tab it brings up
   // flashes over whatever the person is doing on every run.
   check("navigate", !(await call("navigate", { tabId, url: PAGE })).err);
-  // The group's label is only ever true: "🌉 active" while the agent works in it,
-  // "🌉 idle" once it has been quiet, "🌉 done" only when the agent says so. Idle
-  // never turns into done on its own, so the label can't flip while the agent thinks.
   const label = async () => { const g = await groupInfo(group.groupId); return `${g?.title} ${g?.color}`; };
-  let lab = await until(label, "🌉 active orange", 10);
-  check("the group reads active while a command runs", lab === "🌉 active orange", lab);
+  let lab = await until(label, "🌉 orange", 10);
+  check("the group turns orange on activity without changing title", lab === "🌉 orange", lab);
   await raw({ type: "groups.idleAfter", ms: 1000 }); // 30s by default; the suite can't wait that long
   await call("get_page_text", { tabId }); // restart the timer at the short setting
-  lab = await until(label, "🌉 idle blue", 30);
-  check("the group reads idle once the agent has been quiet", lab === "🌉 idle blue", lab);
-  await sleep(1500);
-  check("idle does not become done on its own", (await label()) === "🌉 idle blue");
-  await call("done");
-  lab = await until(label, "🌉 done grey", 10);
-  check("done marks the group done", lab === "🌉 done grey", lab);
+  lab = await until(label, "🌉 blue", 30);
+  check("the group turns blue after quiet without changing title", lab === "🌉 blue", lab);
   await call("get_page_text", { tabId });
-  lab = await until(label, "🌉 active orange", 10);
-  check("working in the tab again makes it active", lab === "🌉 active orange", lab);
+  lab = await until(label, "🌉 orange", 10);
+  check("working in the tab again turns the group orange", lab === "🌉 orange", lab);
   await raw({ type: "groups.idleAfter", ms: 30000 });
 
   section("read_page / find / get_page_text");
@@ -237,6 +230,7 @@ try {
 
   check("get_page_text", (await call("get_page_text", { tabId })).txt.includes("Bridge Test Page"));
   const schemas = (await c.rpc("tools/list", {})).result.tools;
+  check("the server neither offers nor recommends a done tool", !schemas.some((t) => t.name === "done" || /\bdone\b/i.test(t.description)) && !/\bdone\b/i.test(c.instructions));
   for (const name of ["read_page", "get_page_text"]) {
     check(`${name} has no max_chars parameter`, !("max_chars" in schemas.find((t) => t.name === name).inputSchema.properties));
   }
@@ -549,6 +543,8 @@ try {
     c4 = await mcpClient().init();
     for (let i = 0; i < 45; i++) { if (!(await c4.call("tabs_context")).err) break; await sleep(1000); }
     const after = await raw({ type: "diagnostics" });
+    const disconnectedGroup = await groupInfo((await tabInfo(t)).groupId);
+    check("the group stays blue when a command finishes after disconnect", disconnectedGroup?.title === "🌉" && disconnectedGroup.color === "blue");
     check("its reply is withheld, not sent on a dead or newer connection", after.droppedReplies === diag.droppedReplies + 1 && after.errors.length === 0, `dropped ${diag.droppedReplies} -> ${after.droppedReplies}`);
     check("with no server running, the extension kept looking without a single error", after.console.length === 0, JSON.stringify(after.console).slice(0, 200));
     await raw({ type: "tabs.close", tabId: t });

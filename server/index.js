@@ -505,7 +505,7 @@ async function waitForLoad(tabId) {
 
 // ---- prompts and tools ----------------------------------------------------
 const server = new McpServer({ name: "browser-bridge", version }, {
-  instructions: "Browser Bridge works in the user's own Chrome. Use the tab ID supplied by the browse prompt or returned by tabs_create. If you need to discover other tabs or profiles, call tabs_context. Tabs you open sit in a 🌉 tab group; call done when the browser part of a task is complete so the group shows the user its tabs are free.",
+  instructions: "Browser Bridge works in the user's own Chrome. Use the tab ID supplied by the browse prompt or returned by tabs_create. If you need to discover other tabs or profiles, call tabs_context. Tabs you open sit in a 🌉 tab group.",
 });
 const text = (t) => ({ content: [{ type: "text", text: typeof t === "string" ? t : JSON.stringify(t, null, 1) }] });
 function withNotices(tabId, result) {
@@ -558,7 +558,7 @@ server.registerPrompt("browse", {
   return { messages: [...text(context).content, ...content].map((content) => ({ role: "user", content })) };
 });
 
-tool("tabs_context", "Discover open tabs and profiles in the user's Chrome: tab IDs, titles, URLs, and which tab is active in each window. Not needed when you already have the tab ID. Call done when you have finished with the browser. Tabs marked controllable: false (browser pages like chrome://) can be seen but not read or acted on. When several profiles are listed, each has its own sign-ins: work in the tab, or create a tab in the profile, whose sign-ins fit the task.", {}, async () => {
+tool("tabs_context", "Discover open tabs and profiles in the user's Chrome: tab IDs, titles, URLs, and which tab is active in each window. Not needed when you already have the tab ID. Tabs marked controllable: false (browser pages like chrome://) can be seen but not read or acted on. When several profiles are listed, each has its own sign-ins: work in the tab, or create a tab in the profile, whose sign-ins fit the task.", {}, async () => {
   const tabs = await getTabs();
   const result = text(tabs.map((t) => ({ ...t, controllable: controllable(t.url) })));
   const profiles = [...new Set(tabs.map((t) => t.profile))];
@@ -571,7 +571,7 @@ tool("tabs_context", "Discover open tabs and profiles in the user's Chrome: tab 
 
 // The tab opens in the background and stays there: the person keeps the tab
 // they were looking at, and every tool works on a hidden tab.
-tool("tabs_create", "Creates a new empty tab in the user's Chrome, next to the tab you last worked in and in the 🌉 tab group, and returns its tab ID. Call done when you have finished with the browser. Use navigate to load a URL in it. The tab opens in the background so the user keeps the tab they are looking at; pass active: true only when the user has asked to watch you work.", {
+tool("tabs_create", "Creates a new empty tab in the user's Chrome, next to the tab you last worked in and in the 🌉 tab group, and returns its tab ID. Use navigate to load a URL in it. The tab opens in the background so the user keeps the tab they are looking at; pass active: true only when the user has asked to watch you work.", {
   active: z.boolean().optional().describe("Bring the new tab to the foreground. Default false. Use only when the user asked to watch."),
   profile: z.string().optional().describe("Which Chrome profile to open the tab in, by the profile label tabs_context shows. Default: the profile of the tab you last worked in, else the most recently connected profile."),
 }, async ({ active = false, profile }) => {
@@ -580,9 +580,6 @@ tool("tabs_create", "Creates a new empty tab in the user's Chrome, next to the t
   return text(await call({ type: "tabs.create", url: "about:blank", active, nearTabId: near, profile }));
 });
 const profileOf = async (tabId) => (tabId == null ? null : upstream ? (await call({ type: "tabs.list" })).find((t) => t.tabId === tabId)?.profile : (tabOwner.get(tabId)?.profile ?? null));
-
-tool("done", "Tell the user you have finished with the browser: the 🌉 tab group turns from active or idle to done, in every profile. Call it once the browser part of a task is complete, so the user can see the tabs are free to look at or close. Working in a tab again turns the group active.", {}, async () =>
-  text((await broadcast({ type: "groups.done" }))[0]));
 
 tool("tabs_close", "Close a tab by its tab ID. Call tabs_context if you need to find the ID.", { tabId: tabIdParam }, async ({ tabId }) => {
   await silencePrompt(tabId); // closing is leaving; the extension also accepts a prompt that shows regardless

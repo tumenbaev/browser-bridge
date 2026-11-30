@@ -118,22 +118,13 @@ chrome.debugger.onEvent.addListener(({ tabId, targetId }, method, params) => {
 
 // ---- the agent's tab group -------------------------------------------------
 // Tabs the agent opens go into a "🌉" group in their window, so a person can
-// tell them from their own. The group's title and color say what the agent is
-// up to, and each label is only ever true:
-//   "🌉 active" (orange)  a command ran in one of its tabs in the last 30s
-//   "🌉 idle"   (blue)    nothing for 30s, but nobody has said the task is over
-//   "🌉 done"   (grey)    the agent said so, or the server went away
-// Idle never turns into done on its own: an agent thinks for seconds between
-// commands, and a timer alone made the label flip back and forth. A person's
-// own tabs are never grouped.
+// tell them from their own. Only the color changes: orange after activity,
+// blue after 30s of quiet or when the server disconnects.
 const MARK = "🌉";
-const ACTIVE = { title: `${MARK} active`, color: "orange" };
-const IDLE = { title: `${MARK} idle`, color: "blue" };
-const DONE = { title: `${MARK} done`, color: "grey" };
+const IDLE = { title: MARK, color: "blue" };
 let idleMs = 30000; // the suite shortens it
 const busy = new Map(); // groupId -> timer that marks the group idle
-const ours = (g) => g?.title?.startsWith(MARK);
-const ourGroups = async () => (await chrome.tabGroups.query({})).filter(ours);
+const ours = (g) => g?.title === MARK;
 
 async function groupTab(tabId, windowId) {
   const g = (await chrome.tabGroups.query({ windowId })).find(ours);
@@ -147,20 +138,23 @@ async function groupTab(tabId, windowId) {
 async function showWorking(tabId) {
   const groupId = (await chrome.tabs.get(tabId).catch(() => ({}))).groupId;
   if (!(groupId >= 0) || !ours(await chrome.tabGroups.get(groupId))) return;
-  if (!busy.has(groupId)) await chrome.tabGroups.update(groupId, ACTIVE);
+  if (!busy.has(groupId)) await chrome.tabGroups.update(groupId, { color: "orange" });
   clearTimeout(busy.get(groupId));
-  busy.set(groupId, setTimeout(() => (busy.delete(groupId), chrome.tabGroups.update(groupId, IDLE).catch(() => {})), idleMs));
+  busy.set(groupId, setTimeout(() => (busy.delete(groupId), chrome.tabGroups.update(groupId, { color: "blue" }).catch(() => {})), idleMs));
 }
 
-async function showDone() {
+async function resetGroups() {
   for (const t of busy.values()) clearTimeout(t);
   busy.clear();
-  await Promise.all((await ourGroups()).map((g) => chrome.tabGroups.update(g.id, DONE).catch(() => {})));
+  // Older versions put the status in the title. Keep those groups and tabs.
+  for (const g of await chrome.tabGroups.query({})) {
+    if ((ours(g) && g.color !== "blue") || ["🌉 active", "🌉 idle", "🌉 done"].includes(g.title))
+      await chrome.tabGroups.update(g.id, IDLE).catch(() => {});
+  }
 }
 
-// This worker gets restarted, and its timers die with it: a group still
-// reading active then is stale, so it is settled to idle on every start.
-ourGroups().then((gs) => gs.filter((g) => g.title === ACTIVE.title).forEach((g) => chrome.tabGroups.update(g.id, IDLE).catch(() => {}))).catch(() => {});
+// A worker restart loses the timers, so clear stale activity on startup.
+resetGroups().catch(() => {});
 
 // ---- self-reporting --------------------------------------------------------
 // This extension's own failures show only on chrome://extensions, where
@@ -230,7 +224,6 @@ const commands = {
     return { tabId: t.id };
   },
   "groups.list": async () => (await chrome.tabGroups.query({})).map((g) => ({ groupId: g.id, windowId: g.windowId, title: g.title, color: g.color })),
-  "groups.done": async () => (await showDone(), { done: true }),
   "groups.idleAfter": ({ ms }) => ((idleMs = ms), { idleMs }), // the suite, so it needn't wait 30s
   "tabs.close": async ({ tabId }) => {
     // Closing is leaving: accept the page's "Leave site?" prompt if it has one.
@@ -333,7 +326,7 @@ async function connect() {
     } catch (err) {
       reply = { id: msg.id, error: String(err?.message ?? err) };
     }
-    if (working) showWorking(msg.tabId).catch(() => {});
+    if (working && sock.readyState === 1) showWorking(msg.tabId).catch(() => {});
     // Answer on the connection that asked, and only if it is still there. A
     // command can outlive its connection, and its reply must not land on a
     // newer connection with reused ids.
@@ -343,7 +336,7 @@ async function connect() {
   sock.onclose = () => {
     clearInterval(ping);
     if (ws === sock) ws = null;
-    showDone().catch(() => {}); // the server exits with its client: the session is over
+    resetGroups().catch(() => {});
     setTimeout(connect, RETRY_MS);
   };
   sock.onerror = () => {};
