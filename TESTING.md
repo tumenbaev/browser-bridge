@@ -4,7 +4,7 @@ How this repo is tested, and a log of what testing found. Newest first.
 
 ## The two suites
 
-`npm test` in `server/` runs both. Latest: 33 relay and 131 e2e checks passed in 63s. The disconnect scenario was skipped because another session owned the port. Relay takes about 30s, e2e about 45s; each aborts itself past 2 or 3 minutes, naming the last check that passed.
+`npm test` in `server/` runs both. Latest: 34 relay and 131 e2e checks passed in 88s. The disconnect scenario was skipped because another session owned the port. Relay takes about 30s, e2e about 45s; each aborts itself past 2 or 3 minutes, naming the last check that passed.
 
 **`test:relay`** needs no browser: fake extensions talk to real server processes on a separate port.
 
@@ -37,6 +37,8 @@ How this repo is tested, and a log of what testing found. Newest first.
 Not covered: `read_page`/`find` inside iframes (not implemented); service worker suspension (can't be forced); two real profiles (fake ones only); Windows/Linux; real sites. About one run in ten dies with a `computer` timeout; the suite names where.
 
 ## Log
+
+**Companion guidance.** A fresh MCP client's `initialize` response now includes instructions for delegating individual steps, specifying exclusions, and acting directly as the companion. The relay check failed before the update and passed afterward. It checks delivery, not whether a client follows the guidance.
 
 **Color-only tab status.** The suite reads the Chrome group back after activity, quiet, and renewed activity. Its title must stay 🌉 as its color goes orange → blue → orange. A separate check verifies the tool list and server instructions no longer advertise `done`. The disconnect color check only runs when the suite owns the server connection.
 

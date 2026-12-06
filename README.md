@@ -38,6 +38,8 @@ Known gaps: no per-origin allowlist or confirmations yet. `read_page` and `find`
 2. In Chrome, open `chrome://extensions`, turn on Developer mode, click "Load unpacked" and pick the `extension/` folder. The extension only reaches tabs in the Chrome profile it is loaded in; load it in each profile the agent should be able to use.
 3. Register the server with your MCP client, e.g. `claude mcp add -s user browser-bridge -- node <repo>/server/index.js`
 
+If your client supports companion agents, Browser Bridge recommends that the main agent coordinate the task and delegate individual browser steps with context and explicit limits. This is guidance, not a requirement; a single agent can still use the tools directly.
+
 ### Start with the current page in OpenCode
 
 With the MCP server registered as `browser-bridge`, type `/browser-bridge:browse describe the page`. OpenCode attaches the selected tab's metadata and a viewport screenshot from the last-focused Chrome window before the model starts. It doesn't switch tabs or list your other tabs. The extension must be loaded in the target Chrome profile. The screenshot is sent to the model as part of your message; choose an image-capable model.

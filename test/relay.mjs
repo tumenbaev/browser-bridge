@@ -42,7 +42,7 @@ class McpClient {
     });
   }
   async init() {
-    await this.rpc("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "relay-test", version: "0" } });
+    this.initializeResult = (await this.rpc("initialize", { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "relay-test", version: "0" } })).result;
     this.p.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\n");
     await sleep(500);
     return this;
@@ -96,6 +96,9 @@ const a = await new McpClient().init();
 let b, one, two, three;
 try {
   check("first server becomes primary", a.log.includes("primary"));
+  const instructions = a.initializeResult?.instructions ?? "";
+  const missingGuidance = ["discrete", "out of scope", "use Browser Bridge directly"].filter((fragment) => !instructions.includes(fragment));
+  check("initialize exposes coordination and direct companion guidance", missingGuidance.length === 0, missingGuidance.length ? `missing: ${missingGuidance.join(", ")}` : "");
 
   const none = await a.tabsContext();
   check("no extension: clear error after the 12s grace period", none.err && none.txt.includes("not connected") && none.ms < 15000, `${none.ms}ms`);
