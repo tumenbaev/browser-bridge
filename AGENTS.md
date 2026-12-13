@@ -14,7 +14,7 @@ Instructions for AI agents (and people) changing this repo. `CLAUDE.md` is a sym
 ## Extension changes
 
 - Never ask for a manual reload at `chrome://extensions`. Use `npm run reload`, or `npm run dev` to reload on every change. The one exception is an edit that stops the extension from starting.
-- Bump the version in `extension/manifest.json` when the extension changes, and keep `server/package.json` on the same number, so the loaded version can be checked (the toolbar popup and `tabs_context` both show it).
+- Bump the version in `extension/manifest.json` when the extension changes, and keep `server/package.json` on the same number, so the loaded version can be checked (the toolbar popup and `npm run reload` both show it).
 - The extension's failures only show on `chrome://extensions`, which nothing automated can read. So the extension reports on itself: the `diagnostics` message returns its error log, and `console.watch` makes it mirror what Chrome prints into its own console, which is what fills that Errors page. e2e asserts both stay empty. If a person reports something on that page, reproduce it through the mirror before changing anything.
 - Don't call something unavoidable before measuring it. The refused-connection errors were "unavoidable" until each connection method was measured against a closed port.
 

@@ -5,14 +5,14 @@ A Chrome extension plus a local MCP server that lets AI agents (Antigravity, Cla
 - **The bridge connection is local.** Extension ↔ localhost WebSocket ↔ MCP server, no third-party relay, no accounts.
 - **Any MCP client can drive it**, not just one product.
 - **The codebase is deliberately small**: two files. The extension is one background script acting as a thin relay into Chrome; the MCP server is one file holding all the logic, talking to the extension over the local WebSocket.
-- **The tool names and input shapes are kept consistent with Claude for Chrome's.** The implementation is independent.
+- **Tool names and input shapes generally follow Claude for Chrome's.** The implementation is independent.
 
 Tools that are features of the Claude product rather than browser primitives are left out: image/file upload, GIF recording, plan approval, shortcuts, window resizing. Also not replicated yet: Claude for Chrome's guardrails (site permissions, blocked categories, confirmation prompts) - see Known gaps.
 
 ## How it works
 
 - `extension/` - Manifest V3, thin relay. Connects to `ws://127.0.0.1:17333`, forwards Chrome DevTools Protocol (CDP) commands to tabs through `chrome.debugger`, buffers console/network events per tab, and answers JavaScript dialogs the agent triggers. Its toolbar popup shows connection status and links to a short "How it works" page. Pings every 20s to keep the service worker alive, and a `chrome.alarms` tick every 30s wakes it to look for a server again.
-- `server/` - Node MCP server over stdio that also hosts the WebSocket. All logic lives here, so most changes need no extension reload. Tools: `tabs_context`, `tabs_create`, `tabs_close`, `navigate`, `computer`, `read_page`, `find`, `form_input`, `get_page_text`, `javascript_tool`, `read_console_messages`, `read_network_requests`.
+- `server/` - Node MCP server over stdio that also hosts the WebSocket. All logic lives here, so most changes need no extension reload. Tools: `tab_context`, `tabs_create`, `tabs_close`, `navigate`, `computer`, `read_page`, `find`, `form_input`, `get_page_text`, `javascript_tool`, `read_console_messages`, `read_network_requests`.
 
 Design choices:
 
@@ -26,9 +26,9 @@ Design choices:
 - **New tabs open in the background**, in the window the agent last worked in, and never in a window of their own. `tabs_create` keeps the tab you are looking at unless you ask the agent to work in the foreground (`active: true`). Every tool works on a hidden tab, mouse input included, so the agent never switches your window to its tab.
 - **The agent's tabs are marked.** Tabs it opens sit in a 🌉 group. The group turns orange when the agent works in one of its tabs and blue after 30 seconds of quiet or when the server disconnects. Your own tabs are never grouped.
 - **Quiet when idle.** With no server running the extension knocks with `fetch` every 2s, which Chrome doesn't log, and only then opens the WebSocket.
-- **Several profiles at once.** Each Chrome profile with the extension loaded connects, and the agent sees every profile's tabs in one `tabs_context` list, each tab labeled with its profile. It picks the profile whose sign-ins fit the task: a command goes to the profile that owns its tab, and `tabs_create` takes a `profile`.
+- **Several profiles at once.** Each Chrome profile with the extension loaded connects. A command goes to the profile that owns its tab, and `tabs_create` takes a `profile`.
 - **Origin check, not a token.** The extension ID is fixed, and the server only accepts connections whose `Origin` is that ID, which pages and other extensions can't forge. A local process could, so this isn't a defense against malware on the machine.
-- **Every tab, not a tab group.** The agent sees and works in any tab open in its profile. Claude for Chrome only reaches tabs in its own tab group, so a tab you already have open has to be dragged into that group, or Claude has to open a new one.
+- **Discovery is not a permission boundary.** There is no global tab list, but the agent can access any known tab ID in connected profiles, subject to Chrome's restrictions. Claude for Chrome only reaches tabs in its own tab group.
 
 Known gaps: no per-origin allowlist or confirmations yet. `read_page` and `find` don't see inside iframes (coordinate clicks do reach them). Sessions share tabs with no locking between them.
 
@@ -40,15 +40,21 @@ Known gaps: no per-origin allowlist or confirmations yet. `read_page` and `find`
 
 If your client supports companion agents, Browser Bridge recommends that the main agent coordinate the task and delegate individual browser steps with context and explicit limits. This is guidance, not a requirement; a single agent can still use the tools directly.
 
-### Start with the current page in OpenCode
+### Start with the current page
 
 With the MCP server registered as `browser-bridge`, type `/browser-bridge:browse describe the page`. OpenCode attaches the selected tab's metadata and a viewport screenshot from the last-focused Chrome window before the model starts. It doesn't switch tabs or list your other tabs. The extension must be loaded in the target Chrome profile. The screenshot is sent to the model as part of your message; choose an image-capable model.
+
+Clients without `/browse` can call parameterless `tab_context` for the selected tab in the last-focused Chrome window across profiles. It returns only `tabId`, `profile`, `title`, `host` and `controllable`, without a URL, window ID or screenshot. `/browse` supplies the same metadata plus a screenshot. The host includes a non-default port; use `javascript_tool` to read `location.href` if the full URL is needed. Keep using known tab IDs even if focus changes.
+
+If Chrome cannot distinguish the last-focused profile after a reload, focus the intended window and retry.
+
+When a page opens a tab during or shortly after an interaction, look for `Note: {"openedTab":{"tabId":456,"host":"example.org"}}` on the result or the next page command on the source tab. This is best effort. The extension uses `webNavigation.onCreatedNavigationTarget` to identify the source, not the foreground tab. The host can be empty.
 
 ### Updating
 
 Loading the extension is the only time you need `chrome://extensions`. After that, run these from `server/`:
 
-- `npm run reload` - reload the extension from disk once, e.g. after a `git pull`
+- `npm run reload` - reload the extension from disk in all connected profiles, e.g. after a `git pull`
 - `npm run dev` - reload it on every change to `extension/`, for development
 - `npm test` - the e2e suite reloads it before it runs
 

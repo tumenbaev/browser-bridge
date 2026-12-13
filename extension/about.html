@@ -168,13 +168,13 @@ footer{color:var(--muted);font-size:14.5px;border-top:1px solid var(--line);padd
 
 <section>
   <h2>The twelve tools</h2>
-  <p>Names and input shapes are kept consistent with Claude for Chrome's.</p>
+  <p>Names and input shapes generally follow Claude for Chrome's.</p>
   <div class="tools">
     <table>
       <thead><tr><th>Tool</th><th>What it does</th></tr></thead>
       <tbody>
-        <tr><td><code>tabs_context</code></td><td>Tabs the agent can see, and whether each one can be controlled</td></tr>
-        <tr><td><code>tabs_create</code></td><td>Open a new tab, logged in as you</td></tr>
+        <tr><td><code>tab_context</code></td><td>Selected tab in the last-focused Chrome window, across profiles</td></tr>
+        <tr><td><code>tabs_create</code></td><td>Open a new tab, optionally specifying a profile</td></tr>
         <tr><td><code>tabs_close</code></td><td>Close a tab</td></tr>
         <tr><td><code>navigate</code></td><td>Go to a URL, back or forward, and wait for the page to load</td></tr>
         <tr><td><code>read_page</code></td><td>Accessibility tree as text, with a ref on every element</td></tr>
@@ -192,7 +192,9 @@ footer{color:var(--muted);font-size:14.5px;border-top:1px solid var(--line);padd
 
 <section>
   <h2>Which tabs the agent gets</h2>
-  <p>Every open tab in the Chrome profile where the extension is loaded, and nothing from other profiles. Loading it in a separate profile is an easy way to keep an agent away from your main logins. Chrome's own pages, like <code>chrome://extensions</code>, show up in the list but cannot be read or controlled. Chrome does not allow it.</p>
+  <p><code>tab_context</code> reports only the selected tab in your last-focused Chrome window: its ID, profile, title, host and whether it can be controlled. <code>/browse</code> adds a screenshot. Neither lists your other tabs.</p>
+  <p>If a page opens another tab during or shortly after an agent action, the extension uses Chrome's <code>webNavigation</code> permission to report the new tab ID and host to the agent working on the source tab.</p>
+  <p>This limits discovery, not access. An agent with a tab ID can still work in that tab in any connected profile, subject to Chrome's restrictions. Chrome's own pages, like <code>chrome://extensions</code>, cannot be read or controlled. To keep your main logins separate, load the extension only in a dedicated profile.</p>
 </section>
 
 <section>

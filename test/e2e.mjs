@@ -94,7 +94,7 @@ const c = await mcpClient().init();
 const { call } = c;
 let tabId = null, c4 = null, personsTab = null;
 const opened = new Set(); // every tab the suite creates, so a run cut short still cleans up
-const tabInfo = async (id) => (await raw({ type: "tabs.list" })).find((t) => t.tabId === id);
+const tabInfo = async (id) => raw({ type: "tabs.info", tabId: id }).catch(() => null);
 const groupInfo = async (id) => (await raw({ type: "groups.list" })).find((g) => g.groupId === id);
 const until = async (read, want, tries) => { let got; for (let i = 0; i < tries && got !== want; i++) { if (i) await sleep(100); got = await read(); } return got; };
 const js = async (code) => (await call("javascript_tool", { action: "javascript_exec", tabId, text: code })).txt;
@@ -110,7 +110,9 @@ if (process.argv.includes("--browse-only")) {
   let decoy;
   try {
     for (let i = 0; i < 10 && !personsTab; i++) {
-      personsTab = (await raw({ type: "tabs.list" }).catch(() => [])).find((t) => t.active && t.url === BROWSE_PAGE && t.title === "Browse Fixture");
+      const context = await call("tab_context");
+      const selected = context.err ? null : JSON.parse(context.txt);
+      if (selected && await raw({ type: "tabs.info", tabId: selected.tabId, browseFixture: BROWSE_PAGE }).catch(() => null)) personsTab = selected;
       if (!personsTab) await sleep(1000);
     }
     if (!personsTab) throw new Error(`Select ${BROWSE_PAGE} in the disposable Chrome while this suite is starting.`);
@@ -121,7 +123,8 @@ if (process.argv.includes("--browse-only")) {
     const messages = browse.result?.messages;
     const metadata = JSON.parse(messages?.[0]?.content.text.match(/^User request: describe the page\n\nCurrent tab: (.+)$/)?.[1] ?? "{}");
     check("browse supplies the request and the selected tab, not the last tab worked in", metadata.tabId === personsTab.tabId &&
-      metadata.profile === personsTab.profile && metadata.title === "Browse Fixture" && metadata.url === BROWSE_PAGE, browse.error?.message);
+      metadata.profile === personsTab.profile && metadata.title === "Browse Fixture" && metadata.host === new URL(BROWSE_PAGE).host &&
+      metadata.controllable === personsTab.controllable && JSON.stringify(Object.keys(metadata).sort()) === JSON.stringify(["controllable", "host", "profile", "tabId", "title"]), browse.error?.message);
     const img = messages?.find((m) => m.content.type === "image")?.content;
     const pixels = img && locate(img, magenta);
     check("browse returns JPEG pixels from the selected fixture", img?.mimeType === "image/jpeg" && pixels.n > pixels.width * pixels.height / 8);
@@ -139,22 +142,21 @@ if (process.argv.includes("--browse-only")) {
 
 try {
   section("connection");
-  let ctx;
-  for (let i = 0; i < 45; i++) { ctx = await call("tabs_context"); if (!ctx.err) break; await sleep(1000); }
-  check("extension reachable", !ctx.err, ctx.err ? ctx.txt : c.log.includes("primary") ? "this server is primary" : "this server is a peer");
-  if (ctx.err) throw new Error("no extension connection; is Chrome running with Browser Bridge loaded?");
-
-  // Test the extension code that is on disk, not whatever Chrome loaded earlier.
+  // Reload every profile: any one of them might own the last-focused window.
   const onDisk = JSON.parse(readFileSync(new URL("../extension/manifest.json", import.meta.url))).version;
-  const loadedVersion = () => raw({ type: "version" }).then((r) => r.version, () => null);
-  let loaded = await loadedVersion();
-  if (loaded) {
-    await raw({ type: "reload" }).catch(() => {});
-    loaded = null;
-    for (let i = 0; i < 40 && loaded !== onDisk; i++) { await sleep(1000); loaded = await loadedVersion(); }
+  const versions = () => raw({ type: "version", broadcast: true }).then((rs) => rs.map((r) => r.version), () => []);
+  const before = await versions();
+  check("extension reachable", before.length > 0, c.log.includes("primary") ? "this server is primary" : "this server is a peer");
+  if (!before.length) throw new Error("no extension connection; is Chrome running with Browser Bridge loaded?");
+  await raw({ type: "reload", broadcast: true });
+  let loaded;
+  for (let i = 0; i < 40; i++) {
+    await sleep(1000);
+    loaded = await versions();
+    if (loaded.length >= before.length && loaded.every((v) => v === onDisk)) break;
   }
-  check("extension reloaded from disk", loaded === onDisk, loaded ? `${loaded}, on disk ${onDisk}` : "the loaded extension predates the reload command: reload it once by hand at chrome://extensions");
-  if (loaded !== onDisk) throw new Error("extension out of date");
+  check("extension reloaded from disk", loaded.length >= before.length && loaded.every((v) => v === onDisk), `${loaded}, on disk ${onDisk}`);
+  if (fail) throw new Error("extension out of date");
   // From here to the end, mirror what Chrome prints into the extension's own
   // console: that is what fills its Errors page on chrome://extensions.
   await raw({ type: "console.watch" });
@@ -171,22 +173,20 @@ try {
   opened.add(tabId);
   check("tabs_create", Number.isInteger(tabId));
   await sleep(300);
-  const listed = await raw({ type: "tabs.list" });
-  const mine = listed.find((t) => t.tabId === tabId);
-  personsTab = listed.find((t) => t.windowId === mine?.windowId && t.active && t.tabId !== tabId);
-  check("the new tab opens in the person's window without taking focus", personsTab != null && frontApp() === front0, front0 ?? "not macOS: focus check skipped");
+  const mine = await tabInfo(tabId);
+  const current = await raw({ type: "tabs.current", tabId });
+  personsTab = await tabInfo(current?.tabId);
+  check("the new tab opens in the person's window without taking focus", personsTab?.windowId === mine.windowId && personsTab.active && frontApp() === front0, front0 ?? "not macOS: focus check skipped");
   // The person keeps the tab they were looking at: the new one opens behind it.
   check("tabs_create opens in the background", mine?.active === false);
-  const current = await raw({ type: "tabs.current", tabId });
-  check("Chrome reports the selected tab in the last-focused window, not the new background tab", current?.tabId === personsTab?.tabId);
+  check("Chrome reports the selected tab in the last-focused window, not the new background tab", current?.tabId !== tabId && personsTab.active);
   // From here on, the person's tab must stay the active one in its window.
   // A poll names the check during which it stopped being, and the last check
   // of the run reports it: nothing in this suite may take the foreground.
   const stolen = []; // [{ during, by: the tab that took over }]
   const watchdog = setInterval(async () => {
-    const tabs = await raw({ type: "tabs.list" }).catch(() => null);
-    const front = tabs?.find((t) => t.windowId === personsTab.windowId && t.active);
-    if (front && front.tabId !== personsTab.tabId && stolen.at(-1)?.during !== last) stolen.push({ during: last, by: `${front.tabId} ${front.url}` });
+    const person = await tabInfo(personsTab.tabId);
+    if (person && !person.active && stolen.at(-1)?.during !== last) stolen.push({ during: last, by: "another tab" });
   }, 250);
   watchdog.unref();
   // The person can tell the agent's tabs from their own: they sit in a "🌉" group.
@@ -230,6 +230,8 @@ try {
 
   check("get_page_text", (await call("get_page_text", { tabId })).txt.includes("Bridge Test Page"));
   const schemas = (await c.rpc("tools/list", {})).result.tools;
+  check("only the zero-argument tab_context is offered", !schemas.some((t) => t.name === "tabs_context") &&
+    !!schemas.find((t) => t.name === "tab_context") && Object.keys(schemas.find((t) => t.name === "tab_context").inputSchema.properties ?? {}).length === 0);
   check("the server neither offers nor recommends a done tool", !schemas.some((t) => t.name === "done" || /\bdone\b/i.test(t.description)) && !/\bdone\b/i.test(c.instructions));
   for (const name of ["read_page", "get_page_text"]) {
     check(`${name} has no max_chars parameter`, !("max_chars" in schemas.find((t) => t.name === name).inputSchema.properties));
@@ -463,8 +465,42 @@ try {
   check("forward with no history errors", (await call("navigate", { tabId, url: "forward" })).err);
   const stale = await computer({ action: "left_click", ref: btn });
   check("refs from the old page are rejected", stale.err && stale.txt.includes("Unknown ref"));
-  const ctx2 = JSON.parse((await call("tabs_context")).txt);
-  check("tabs_context shows the tab", ctx2.some((t) => t.tabId === tabId && t.title === "Bridge Test Page" && t.controllable));
+  const candidates = (await raw({ type: "tabs.current", broadcast: true })).filter(Boolean);
+  const ctx = await call("tab_context");
+  // Reload clears Chrome's session storage. With several profiles behind another
+  // app there may be no focus history until the person next uses a window.
+  if (candidates.length > 1 && candidates.every((t) => !t.focused && !t.focusedAt)) {
+    check("tab_context refuses to guess between profiles with no focus record", ctx.err && ctx.txt.includes("Focus the intended Chrome window"));
+  } else {
+    if (ctx.err) throw new Error(ctx.txt);
+    const ctx2 = JSON.parse(ctx.txt);
+    const winner = candidates.find((t) => t.focused) ?? candidates.sort((a, b) => b.focusedAt - a.focusedAt)[0];
+    const selected = await tabInfo(winner.tabId);
+    check("tab_context exposes only the selected tab, not the background tab or its query", selected.active && ctx2.tabId === selected.tabId &&
+      ctx2.tabId !== tabId && ctx2.title === selected.title && ctx2.host === selected.host &&
+      ctx2.controllable === selected.controllable && typeof ctx2.profile === "string" &&
+      JSON.stringify(Object.keys(ctx2).sort()) === JSON.stringify(["controllable", "host", "profile", "tabId", "title"]) &&
+      !ctx.all.includes("?second"));
+  }
+  const background = await tabInfo(tabId);
+  check("Chrome reports only host and port for a URL with a query", background.host === new URL(PAGE).host && !JSON.stringify(background).includes("?second"));
+
+  section("opened tab notices");
+  const nonce = Date.now();
+  await js(`document.body.insertAdjacentHTML("afterbegin", '<a style="position:fixed;top:0;left:0;z-index:10" href="/opened?private-query=${nonce}">Open fixture</a>')`);
+  const clicked = await computer({ action: "left_click", coordinate: [10, 7], modifiers: process.platform === "darwin" ? "cmd" : "ctrl" });
+  await sleep(300);
+  const child = await raw({ type: "probe.opened", windowId: mine.windowId, nonce });
+  check("modified click opened the test link in a new tab", Number.isInteger(child));
+  if (!child) throw new Error("missing child tab");
+  opened.add(child);
+  const otherNotice = await call("get_page_text", { tabId: child });
+  const notice = await call("read_console_messages", { tabId, pattern: "opened-tab-check" });
+  const expectedNote = `Note: ${JSON.stringify({ openedTab: { tabId: child, host: new URL(PAGE).host } })}`;
+  check("opened tab is reported only to its opener, once, with host only", !otherNotice.all.includes("openedTab") &&
+    [clicked.all, notice.all].join("\n").split("\n").filter((line) => line.includes("openedTab")).join("\n") === expectedNote &&
+    !(await call("javascript_tool", { action: "javascript_exec", tabId, text: "1" })).all.includes("openedTab"), clicked.all + " " + notice.all);
+  await call("tabs_close", { tabId: child });
 
   section("error paths");
   const e1 = await call("javascript_tool", { action: "javascript_exec", tabId, text: `throw new Error("page-boom")` });
@@ -491,9 +527,10 @@ try {
   section("multiple sessions");
   const c2 = await mcpClient().init();
   await sleep(800);
-  const peerTabs = await c2.call("tabs_context");
+  const peerTab = await c2.call("tab_context");
   check("second server joins as a peer", c2.log.includes("peer of an existing"));
-  check("peer sees the same browser", !peerTabs.err && JSON.parse(peerTabs.txt).some((t) => t.tabId === tabId));
+  const sameTime = await call("tab_context");
+  check("peer agrees on selected tab or ambiguity", peerTab.err === sameTime.err && peerTab.all === sameTime.all);
   check("peer can act on the tab", (await c2.call("javascript_tool", { action: "javascript_exec", tabId, text: "1 + 1" })).txt === "2");
   c2.p.kill();
 
@@ -502,8 +539,8 @@ try {
   const rb = await rect("btn");
   await computer({ action: "left_click", coordinate: [rb.x + 5, rb.y + 5] }); // a user gesture is what arms the prompt
   const closed = await call("tabs_close", { tabId });
-  const left = JSON.parse((await call("tabs_context")).txt);
-  check("tabs_close goes through an unsaved-changes prompt", !closed.err && !left.some((t) => t.tabId === tabId), closed.txt.slice(0, 80));
+  const left = await tabInfo(tabId);
+  check("tabs_close goes through an unsaved-changes prompt", !closed.err && !left, closed.txt.slice(0, 80));
   if (!closed.err) tabId = null;
   check("nothing native left open", await noNativeUi());
 
@@ -541,7 +578,7 @@ try {
     c.p.kill(); // the connection dies with the command still running in the page
     await sleep(7000); // ...the command finishes with nobody to answer, and for a while no server runs at all
     c4 = await mcpClient().init();
-    for (let i = 0; i < 45; i++) { if (!(await c4.call("tabs_context")).err) break; await sleep(1000); }
+    await raw({ type: "version" });
     const after = await raw({ type: "diagnostics" });
     const disconnectedGroup = await groupInfo((await tabInfo(t)).groupId);
     check("the group stays blue when a command finishes after disconnect", disconnectedGroup?.title === "🌉" && disconnectedGroup.color === "blue");
@@ -553,8 +590,7 @@ try {
   console.log(`SUITE ERROR after "${last}": ${e.message}`);
   fail++;
 } finally {
-  const left = (await raw({ type: "tabs.list" }).catch(() => [])).filter((t) => opened.has(t.tabId));
-  for (const t of left) await raw({ type: "tabs.close", tabId: t.tabId }).catch(() => {});
+  for (const id of opened) if (await tabInfo(id)) await raw({ type: "tabs.close", tabId: id }).catch(() => {});
   await raw({ type: "groups.idleAfter", ms: 30000 }).catch(() => {}); // in case a run was cut short at the short setting
   await raw({ type: "console.watch", on: false }).catch(() => {});
 }

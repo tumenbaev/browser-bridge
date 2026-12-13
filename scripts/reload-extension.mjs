@@ -20,7 +20,7 @@ function send(msg) {
     ws.on("error", rej);
   });
 }
-const version = () => send({ type: "version" }).then((r) => r.version, () => null);
+const versions = () => send({ type: "version", broadcast: true }).then((rs) => rs.map((r) => r.version), () => []);
 
 let own = null;
 if (!(await send({ type: "ping" }).then(() => true, (e) => e.code !== "ECONNREFUSED"))) {
@@ -29,14 +29,16 @@ if (!(await send({ type: "ping" }).then(() => true, (e) => e.code !== "ECONNREFU
 }
 
 async function reload() {
-  let v = null;
-  for (let i = 0; i < 40 && !v; i++) { v = await version(); if (!v) await sleep(1000); }
-  if (!v) throw new Error("extension not reachable: is Chrome running with Browser Bridge loaded (version 0.6.0 or newer)?");
-  await send({ type: "reload" }).catch(() => {});
+  let v = [];
+  for (let i = 0; i < 40 && !v.length; i++) { v = await versions(); if (!v.length) await sleep(1000); }
+  if (!v.length) throw new Error("extension not reachable: is Chrome running with Browser Bridge loaded (version 0.6.0 or newer)?");
+  const count = v.length;
+  await send({ type: "reload", broadcast: true });
   await sleep(1500);
-  v = null;
-  for (let i = 0; i < 40 && !v; i++) { v = await version(); if (!v) await sleep(500); }
-  console.log(v ? `reloaded: extension ${v}` : "reload sent, but the extension has not reconnected yet");
+  v = [];
+  for (let i = 0; i < 40 && v.length < count; i++) { v = await versions(); if (v.length < count) await sleep(500); }
+  if (v.length < count) throw new Error("Not all profiles reconnected after reload.");
+  console.log(`reloaded: extension ${v.join(", ")}`);
 }
 
 await reload();

@@ -47,7 +47,7 @@ class McpClient {
     await sleep(500);
     return this;
   }
-  tabsContext() { return this.tool("tabs_context"); }
+  tabContext() { return this.tool("tab_context"); }
   async tool(name, args = {}) {
     const t0 = Date.now();
     const r = await this.rpc("tools/call", { name, arguments: args });
@@ -59,7 +59,12 @@ class McpClient {
 }
 
 class FakeExt {
-  constructor(name, { reconnect = false, tabId = 1 } = {}) { this.name = name; this.tabId = tabId; this.reconnect = reconnect; this.answer = true; this.closeOnRequest = false; this.connected = false; this.got = []; }
+  constructor(name, { reconnect = false, tabId = 1 } = {}) {
+    this.name = name; this.tabId = tabId; this.reconnect = reconnect;
+    this.answer = true; this.closeOnRequest = false; this.connected = false; this.got = [];
+    this.current = { tabId, focused: false, focusedAt: 0 };
+    this.info = { tabId, windowId: tabId, title: name, host: "fake:8080", active: true, controllable: true };
+  }
   connect() {
     this.ws = new WebSocket(URL_, { origin: EXT_ORIGIN });
     this.ws.on("open", () => (this.connected = true));
@@ -73,8 +78,13 @@ class FakeExt {
       if (this.silentOn === m.type) return;
       if (m.type === "cdp" && this.cdpReply) return this.ws.send(JSON.stringify({ id: m.id, result: this.cdpReply(m) }));
       if (m.type === "tabs.current" && this.current === undefined) return this.ws.send(JSON.stringify({ id: m.id, error: "unknown message type tabs.current" }));
-      if (m.type === "version" && !this.version) return this.ws.send(JSON.stringify({ id: m.id, error: "unknown message type version" })); // like a pre-0.6 extension
-      const result = m.type === "tabs.list" ? [{ tabId: this.tabId, windowId: this.tabId, title: this.name, url: this.url ?? `https://fake/${this.name}`, active: true }] : m.type === "tabs.current" ? this.current : m.type === "version" ? { version: this.version } : m.type === "tabs.create" ? { tabId: this.tabId * 10 } : { ok: true };
+      const result = {
+        "version": { version: "0.11.0", profileKey: this.name },
+        "tabs.current": this.current,
+        "tabs.info": this.info,
+        "tabs.has": m.tabId === this.tabId,
+        "tabs.create": { tabId: this.tabId * 10 },
+      }[m.type] ?? { ok: true };
       this.ws.send(JSON.stringify({ id: m.id, result }));
     });
     return this;
@@ -89,18 +99,19 @@ const rejected = (opts) => new Promise((res) => {
   ws.on("error", () => res(true));
   ws.on("unexpected-response", () => res(true));
 });
-const listed = async (client) => { const r = await client.tabsContext(); try { return JSON.parse(r.txt); } catch { return [{ title: "ERR: " + r.txt.slice(0, 80) }]; } };
-const activeName = async (client) => (await listed(client))[0].title;
+const selected = async (client) => { const r = await client.tabContext(); try { return JSON.parse(r.txt); } catch { return { title: "ERR: " + r.txt.slice(0, 80) }; } };
+const activeName = async (client) => (await selected(client)).title;
 
 const a = await new McpClient().init();
 let b, one, two, three;
 try {
   check("first server becomes primary", a.log.includes("primary"));
   const instructions = a.initializeResult?.instructions ?? "";
+  check("initialize recommends a tool or API before browser automation", instructions.includes("Prefer a dedicated tool or an API over this MCP"));
   const missingGuidance = ["discrete", "out of scope", "use Browser Bridge directly"].filter((fragment) => !instructions.includes(fragment));
   check("initialize exposes coordination and direct companion guidance", missingGuidance.length === 0, missingGuidance.length ? `missing: ${missingGuidance.join(", ")}` : "");
 
-  const none = await a.tabsContext();
+  const none = await a.tabContext();
   check("no extension: clear error after the 12s grace period", none.err && none.txt.includes("not connected") && none.ms < 15000, `${none.ms}ms`);
 
   const lone = await new McpClient().init();
@@ -114,14 +125,16 @@ try {
 
   one = await new FakeExt("one").connect().ready();
   check("extension connects, primary reaches it", (await activeName(a)) === "one");
-  check("outdated extension is called out", (await a.tabsContext()).all.includes("older than this server expects"));
-  one.version = "99.0.0";
-  check("current extension is not", !(await a.tabsContext()).all.includes("older than"));
+  check("discovery needs neither a list nor a debugger attachment", !one.got.includes("tabs.list") && !one.got.includes("cdp"));
 
   const browse = (client) => client.rpc("prompts/get", { name: "browse", arguments: { request: "describe the page" } });
   const prompts = (await a.rpc("prompts/list")).result?.prompts;
   check("browse is discoverable with one required request argument", prompts?.some((p) => p.name === "browse" && p.arguments?.length === 1 && p.arguments[0].name === "request" && p.arguments[0].required));
+  const current = one.current;
+  one.current = undefined;
+  check("tab_context explains when the extension is too old", (await a.tabContext()).txt.includes("npm run reload"));
   check("browse explains when the extension is too old", (await browse(a)).error?.message.includes("npm run reload"));
+  one.current = current;
 
   one.cdpReply = () => ({ result: { type: "number", value: 2 }, __bridgeNotices: [{ kind: "dialog", dialogType: "confirm", message: "Delete everything?", accepted: false }] });
   const noted = await a.tool("javascript_tool", { action: "javascript_exec", tabId: 1, text: "1 + 1" });
@@ -137,37 +150,41 @@ try {
   b = await new McpClient().init();
   check("second server joins as peer", b.log.includes("peer of an existing"));
   check("peer is relayed to the extension", (await activeName(b)) === "one");
-  one.cdpReply = () => ({ result: { type: "number", value: 2 }, __bridgeNotices: [{ kind: "filechooser" }] });
-  check("notices survive the relay to a peer", (await b.tool("javascript_tool", { action: "javascript_exec", tabId: 1, text: "1 + 1" })).all.includes("file picker"));
+  const openedTab = { tabId: 1234, host: "example.org" };
+  one.cdpReply = () => ({ result: { type: "number", value: 2 }, __bridgeNotices: [{ kind: "filechooser" }, { openedTab }] });
+  const relayed = await b.tool("javascript_tool", { action: "javascript_exec", tabId: 1, text: "1 + 1" });
+  check("file picker and opened tab notices survive the relay to a peer", relayed.all.includes("file picker") && relayed.all.includes(JSON.stringify({ openedTab })));
   one.cdpReply = null;
 
   two = await new FakeExt("two", { tabId: 2 }).connect().ready();
   await sleep(200);
-  let tabs = await listed(a);
-  check("second profile connects: both profiles' tabs are listed, labeled", tabs.map((t) => `${t.title}@${t.profile}`).join() === "one@profile-1,two@profile-2", JSON.stringify(tabs));
-  check("the listing says several profiles are connected", (await a.tabsContext()).all.includes("2 Chrome profiles"));
   one.got = []; two.got = [];
   await b.tool("javascript_tool", { action: "javascript_exec", tabId: 2, text: "1" });
   check("a command reaches the profile that owns its tab (via a peer)", two.got.includes("cdp") && !one.got.includes("cdp"), `one=${one.got} two=${two.got}`);
 
-  one.current = { tabId: 1, focused: false, focusedAt: 0 };
-  two.current = { tabId: 2, focused: false, focusedAt: 0 };
   one.got = []; two.got = [];
+  check("ambiguous tab_context reads neither profile's metadata", (await a.tabContext()).err && !one.got.includes("tabs.info") && !two.got.includes("tabs.info"));
   check("ambiguous browse fails without taking a screenshot", (await browse(b)).error?.message.includes("Focus the intended Chrome window") && !one.got.includes("cdp") && !two.got.includes("cdp"));
   const viewport = { result: { value: { sx: 0, sy: 0, w: 800, h: 600, dpr: 1 } } };
   one.cdpReply = (m) => m.method === "Page.captureScreenshot" ? { data: "b25l" } : viewport;
   two.cdpReply = (m) => m.method === "Page.captureScreenshot" ? { data: "dHdv" } : viewport;
   two.current.focusedAt = 20;
+  const expected = { tabId: 2, profile: "profile-2", title: "two", host: "fake:8080", controllable: true };
+  const ctx = await b.tabContext();
+  check("peer sees only selected metadata and fetches no other titles or URLs", ctx.all === JSON.stringify(expected, null, 1) && !one.got.includes("tabs.info") && ![...one.got, ...two.got].includes("tabs.list"));
   const snap = (await browse(b)).result?.messages?.map((m) => m.content);
   check("browse through a peer includes the request, one last-focused tab, and that tab's image", snap?.length === 2 &&
-    snap[0].text === 'User request: describe the page\n\nCurrent tab: {"tabId":2,"windowId":2,"profile":"profile-2","title":"two","url":"https://fake/two"}' &&
+    snap[0].text === "User request: describe the page\n\nCurrent tab: " + JSON.stringify(expected) &&
     snap[1].type === "image" && snap[1].mimeType === "image/jpeg" && snap[1].data === "dHdv" && !one.got.includes("cdp"));
   one.current.focused = true;
   check("browse prefers the focused window to an older focus record", (await browse(a)).result?.messages[1]?.content.data === "b25l");
-  one.url = "chrome://settings/";
+  one.info.controllable = false;
   one.got = []; two.got = [];
+  check("tab_context reports a restricted tab", (await selected(a)).controllable === false);
   check("browse refuses a restricted tab without substituting another", (await browse(a)).error?.message.includes("cannot capture this tab") && !one.got.includes("cdp") && !two.got.includes("cdp"));
-  one.url = undefined;
+  one.info.active = false;
+  check("a changed selection fails before capture", (await a.tabContext()).err && (await browse(a)).error?.message.includes("changed") && !one.got.includes("cdp"));
+  one.info.active = one.info.controllable = true;
 
   one.got = []; two.got = [];
   const made = await a.tool("tabs_create", { profile: "profile-1" });
@@ -178,22 +195,23 @@ try {
   check("a command for a tab no profile has says so", gone.err && gone.txt.includes("No open tab has ID 77"), gone.txt.slice(0, 80));
   one.close();
   await sleep(300);
-  check("a profile closes: the other stays, unlabeled changes nothing", (await listed(a)).map((t) => `${t.title}@${t.profile}`).join() === "two@profile-2");
+  check("a profile closes: the other keeps its label", (await selected(a)).profile === "profile-2");
   one = await new FakeExt("one", { tabId: 1 }).connect().ready();
   await sleep(300);
-  check("a profile that reconnects keeps its label", (await listed(a)).map((t) => `${t.title}@${t.profile}`).sort().join() === "one@profile-1,two@profile-2");
+  one.current.focused = true;
+  check("a profile that reconnects keeps its label", (await selected(a)).profile === "profile-1");
   one.close();
   await sleep(300);
 
   two.closeOnRequest = true;
-  const dropped = await a.tabsContext();
+  const dropped = await a.tabContext();
   check("extension drops mid-call: fails fast, no 30s hang", dropped.err && dropped.txt.includes("disconnected") && dropped.ms < 8000, `${dropped.ms}ms`);
 
   three = await new FakeExt("three", { reconnect: true, tabId: 3 }).connect().ready();
   check("extension reconnects after a drop", (await activeName(b)) === "three");
 
   three.answer = false;
-  const inFlight = b.tabsContext();
+  const inFlight = b.tabContext();
   await sleep(400);
   a.kill();
   const lost = await inFlight;

@@ -35,13 +35,24 @@ function tab(tabId) {
   return t;
 }
 
+function hostOf(url) {
+  try { return new URL(url).host; } catch { return ""; }
+}
+
 chrome.tabs.onRemoved.addListener((tabId) => tabs.delete(tabId));
+// tabs.onCreated can name the foreground tab as opener for a link clicked
+// in a background tab. Navigation targets identify the actual source.
+chrome.webNavigation.onCreatedNavigationTarget.addListener(({ tabId, sourceTabId, url }) => {
+  const opener = tabs.get(sourceTabId);
+  if (!opener || !agentActive(opener)) return;
+  tab(tabId);
+  opener.notices.push({ openedTab: { tabId, host: hostOf(url) } });
+});
 chrome.debugger.onDetach.addListener(({ tabId }) => { if (tabs.has(tabId)) tab(tabId).attached = false; });
 chrome.tabs.onUpdated.addListener((tabId, info) => {
   if (!info.url || !tabs.has(tabId)) return;
   const t = tab(tabId);
-  let host = "";
-  try { host = new URL(info.url).host; } catch {}
+  const host = hostOf(info.url);
   if (t.host !== null && t.host !== host) { t.console = []; t.network = new Map(); }
   t.host = host;
 });
@@ -196,6 +207,13 @@ async function watchOwnConsole(on) {
 
 // ---- commands --------------------------------------------------------------
 const focusKey = (windowId) => `focus:${windowId}`;
+// A reconnect should keep the profile label without comparing lists of tabs.
+const profileKey = chrome.storage.session.get("profileKey").then(async ({ profileKey }) => {
+  if (profileKey) return profileKey;
+  const key = crypto.randomUUID();
+  await chrome.storage.session.set({ profileKey: key });
+  return key;
+});
 // Chrome reports the last-focused window per profile. Keep the time across
 // worker suspensions so the server can compare profiles when Chrome is behind
 // another app. Losing OS focus does not change the last Chrome window.
@@ -206,13 +224,32 @@ chrome.windows.onRemoved.addListener((id) => chrome.storage.session.remove(focus
 
 const commands = {
   // tabs
-  "tabs.list": async () => (await chrome.tabs.query({})).map((t) => ({ tabId: t.id, windowId: t.windowId, groupId: t.groupId, title: t.title, url: t.url, active: t.active })),
+  // Until a pre-0.11 primary exits it routes by list. Give it only IDs the
+  // bridge works with and the selected tab, never enumerate the other tabs.
+  "tabs.list": async () => {
+    const [selected] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+    const ids = new Set(tabs.keys());
+    if (selected) ids.add(selected.id);
+    return Array.from(ids, (tabId) => ({ tabId }));
+  },
+  "tabs.has": ({ tabId }) => chrome.tabs.get(tabId).then(() => true, () => false),
   "tabs.current": async () => {
-    const w = await chrome.windows.getLastFocused({ populate: true }).catch(() => null);
-    const selected = w?.tabs?.find((t) => t.active);
+    const w = await chrome.windows.getLastFocused().catch(() => null);
+    if (!w) return null;
+    const [selected] = await chrome.tabs.query({ windowId: w.id, active: true });
     if (!selected) return null;
     const key = focusKey(w.id);
     return { tabId: selected.id, focused: w.focused, focusedAt: (await chrome.storage.session.get(key))[key] ?? 0 };
+  },
+  "tabs.info": async ({ tabId, browseFixture }) => {
+    const t = await chrome.tabs.get(tabId).catch(() => null);
+    // The opt-in screenshot test must only capture its exact fixture.
+    if (!t || (browseFixture && t.url !== browseFixture)) return null;
+    const { windowId, groupId, active, url, title = "" } = t;
+    const controllable = /^(https?|file):/.test(url) && !/^https:\/\/(chromewebstore\.google\.com|chrome\.google\.com\/webstore)/.test(url);
+    const host = hostOf(url);
+    // Chrome can use the URL itself as the title while a page loads.
+    return { tabId, windowId, groupId, active, title: title === url ? host : title, host, controllable };
   },
   "tabs.create": async ({ url, active = true, windowId, nearTabId }) => {
     // Open in the window of the tab the agent last worked in, not in whichever
@@ -220,6 +257,7 @@ const commands = {
     if (windowId == null && nearTabId != null) windowId = await chrome.tabs.get(nearTabId).then((t) => t.windowId, () => undefined);
     // Only with no window open at all does the agent get one made; it never gets a window of its own otherwise.
     const t = (await chrome.windows.getAll()).length ? await chrome.tabs.create({ url, active, windowId }) : (await chrome.windows.create({ url })).tabs[0];
+    tab(t.id);
     await groupTab(t.id, t.windowId);
     return { tabId: t.id };
   },
@@ -245,7 +283,6 @@ const commands = {
     } finally {
       t.busyUntil = Date.now() + 3000; // a dialog the command set in motion may open just after it returns
     }
-    if (t.notices.length) result.__bridgeNotices = t.notices.splice(0);
     return result;
   },
   "dialogs.policy": ({ tabId, acceptBeforeunload }) => {
@@ -268,7 +305,14 @@ const commands = {
   },
 
   // the extension itself
-  version: () => ({ version: VERSION }),
+  // Identify only the fixture opened by a real modified link click, so the
+  // suite can verify the notice and clean up even when delivery breaks.
+  "probe.opened": async ({ windowId, nonce }) => {
+    const [t] = await chrome.tabs.query({ windowId, url: `http://127.0.0.1:18444/opened?private-query=${nonce}` });
+    if (t) tab(t.id);
+    return t?.id ?? null;
+  },
+  version: async () => ({ version: VERSION, profileKey: await profileKey }),
   diagnostics: ({ clear }) => {
     const out = { version: VERSION, errors: [...self_.errors], console: [...self_.console], droppedReplies: self_.droppedReplies };
     if (clear) self_.errors.length = self_.console.length = 0;
@@ -317,12 +361,14 @@ async function connect() {
   sock.onmessage = async (e) => {
     const msg = JSON.parse(e.data);
     let reply;
-    const working = msg.tabId != null && msg.type !== "tabs.close";
+    const working = msg.tabId != null && !msg.type.startsWith("tabs.");
     if (working) showWorking(msg.tabId).catch(() => {});
     try {
       const run = commands[msg.type];
       if (!run) throw new Error("unknown message type " + msg.type);
       reply = { id: msg.id, result: await run(msg) };
+      const notices = working && tabs.get(msg.tabId)?.notices;
+      if (notices?.length) reply.result.__bridgeNotices = notices.splice(0);
     } catch (err) {
       reply = { id: msg.id, error: String(err?.message ?? err) };
     }

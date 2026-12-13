@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // MCP server (stdio) that also hosts a localhost WebSocket for the Browser Bridge
 // extension. The extension connects out to us; we send it CDP commands.
-// Tool names and input shapes are kept consistent with Claude for Chrome's.
+// Tool names and input shapes generally follow Claude for Chrome's.
 import { readFileSync } from "fs";
 import { createServer } from "http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
@@ -16,9 +16,6 @@ const log = (...a) => console.error("[browser-bridge]", ...a); // stdout belongs
 const { version } = JSON.parse(
   readFileSync(new URL("./package.json", import.meta.url)),
 );
-const MIN_EXTENSION = "0.6.0"; // first extension version that reports dialogs and file pickers
-const olderThan = (a, b) =>
-  a.localeCompare(b, undefined, { numeric: true }) < 0;
 
 // ---- extension link -------------------------------------------------------
 // The first server to start owns the port and the extension connection (primary).
@@ -26,14 +23,11 @@ const olderThan = (a, b) =>
 // If the primary exits, a peer takes over the port and the extension reconnects.
 const NOT_CONNECTED =
   "Browser Bridge extension is not connected. Make sure Chrome is open and the extension is loaded, then retry in a few seconds.";
-// primary: every connected extension, one per Chrome profile that has it
-// loaded. All of them are in use at once: tabs_context lists every profile's
-// tabs, and a command goes to the profile that owns its tab. Chrome tab IDs
-// are unique across profiles, so a tab ID names its profile.
+// Chrome tab IDs are unique across profiles. Learn ownership only for tabs
+// we use, never by collecting the contents of every window.
 const exts = new Set();
 const tabOwner = new Map(); // tabId -> the extension socket whose profile has that tab
-const profileTabs = new Map(); // profile label -> tab IDs last seen there; a profile that reconnects keeps its label
-let nextProfile = 0;
+const profiles = new Map(); // extension session key -> profile label
 let upstream = null; // peer: socket to the primary
 let nextId = 0;
 const pending = new Map();
@@ -72,55 +66,39 @@ function send(sock, msg, timeoutMs = 30000) {
   });
 }
 
-// Every profile's tabs, each tagged with its profile label. Also the moment a
-// new socket gets its label: the profile whose tabs it has, or a fresh one.
-async function listTabs() {
-  for (let i = 0; i < 48 && !open().length; i++) await sleep(250); // same grace as call()
-  const socks = open();
-  if (!socks.length) throw new Error(NOT_CONNECTED);
-  const answers = await Promise.allSettled(
-    socks.map((s) => send(s, { type: "tabs.list" })),
-  );
-  const tabs = [];
-  let failed = null;
-  answers.forEach((a, i) => {
-    if (a.status === "rejected") return void (failed ??= a.reason);
-    const sock = socks[i];
-    const ids = a.value.map((t) => t.tabId);
-    if (!sock.profile)
-      sock.profile =
-        [...profileTabs].find(([, seen]) =>
-          ids.some((id) => seen.has(id)),
-        )?.[0] ?? `profile-${++nextProfile}`;
-    profileTabs.set(sock.profile, new Set(ids));
-    for (const t of a.value)
-      (tabOwner.set(t.tabId, sock), tabs.push({ ...t, profile: sock.profile }));
-  });
-  if (failed && tabs.length === 0) throw failed;
-  for (const [id, s] of tabOwner)
-    if (!socks.includes(s) || !profileTabs.get(s.profile)?.has(id))
-      tabOwner.delete(id);
-  return tabs;
+async function labelProfile(sock) {
+  const { profileKey } = await send(sock, { type: "version" });
+  if (!profileKey) return;
+  if (!profiles.has(profileKey))
+    profiles.set(profileKey, `profile-${profiles.size + 1}`);
+  sock.profile = profiles.get(profileKey);
+  log(`profile ${sock.profile} ready`);
 }
 
 // Which profile a message is for: the one owning its tab, the one it names,
 // the one the agent last worked in, else the most recently connected.
 async function route(msg) {
   if (msg.tabId != null) {
-    if (tabOwner.get(msg.tabId)?.readyState !== 1)
-      await listTabs().catch(() => {});
-    const s = tabOwner.get(msg.tabId);
+    const cached = tabOwner.get(msg.tabId);
+    if (cached?.readyState === 1) return cached;
+    const socks = open();
+    const owns = await Promise.all(
+      socks.map((s) => send(s, { type: "tabs.has", tabId: msg.tabId })),
+    );
+    const s = socks[owns.indexOf(true)];
     if (!s)
       throw new Error(
-        `No open tab has ID ${msg.tabId}. Call tabs_context for the current tabs.`,
+        `No open tab has ID ${msg.tabId}. Use tab_context for the selected tab.`,
       );
+    tabOwner.set(msg.tabId, s);
     return s;
   }
   if (msg.profile) {
+    await Promise.all(open().map((s) => s.ready));
     const s = open().find((x) => x.profile === msg.profile);
     if (!s)
       throw new Error(
-        `No connected Chrome profile is labeled "${msg.profile}". Call tabs_context for the current profile labels.`,
+        `No connected Chrome profile is labeled "${msg.profile}". Use tab_context for the selected tab's profile.`,
       );
     return s;
   }
@@ -136,7 +114,10 @@ async function call(msg, timeoutMs = 30000) {
     await sleep(250);
   const sock = upstream ?? (await route(msg));
   if (!sock || sock.readyState !== 1) throw new Error(NOT_CONNECTED);
-  return send(sock, msg, timeoutMs);
+  const result = await send(sock, msg, timeoutMs);
+  if (!upstream && msg.type === "tabs.create") tabOwner.set(result.tabId, sock);
+  if (msg.type === "tabs.close") tabOwner.delete(msg.tabId);
+  return result;
 }
 
 // The same message to every profile (peers ask the primary to do it).
@@ -145,14 +126,16 @@ async function broadcast(msg, timeoutMs) {
   for (let i = 0; i < 48 && !open().length; i++) await sleep(250);
   const socks = open();
   if (!socks.length) throw new Error(NOT_CONNECTED);
-  const answers = await Promise.allSettled(
-    socks.map((s) => send(s, msg, timeoutMs)),
+  // Never guess the last-focused profile from a partial set of answers.
+  return Promise.all(
+    socks.map(async (s) => {
+      const answer = await send(s, msg, timeoutMs);
+      if (msg.type !== "tabs.current" || !answer) return answer;
+      await s.ready;
+      tabOwner.set(answer.tabId, s);
+      return { ...answer, profile: s.profile };
+    }),
   );
-  const ok = answers
-    .filter((a) => a.status === "fulfilled")
-    .map((a) => a.value);
-  if (!ok.length) throw answers[0].reason;
-  return ok;
 }
 
 function start() {
@@ -195,11 +178,7 @@ function start() {
           sock.send(
             JSON.stringify({
               id,
-              result: await (all
-                ? broadcast(msg)
-                : msg.type === "tabs.list"
-                  ? listTabs()
-                  : call(msg)),
+              result: await (all ? broadcast(msg) : call(msg)),
             }),
           );
         } catch (e) {
@@ -210,13 +189,12 @@ function start() {
     }
     exts.add(sock);
     log(`extension connected (${exts.size} connected)`);
-    listTabs().then(
-      () => log(`profile ${sock.profile} ready`),
-      () => {},
-    ); // label it now, so tabs_create can name it
     sock.on("message", (data) => settle(JSON.parse(data)));
+    sock.ready = labelProfile(sock).catch(() => {});
     sock.on("close", () => {
       exts.delete(sock);
+      for (const [id, owner] of tabOwner)
+        if (owner === sock) tabOwner.delete(id);
       failPending(
         sock,
         "The Browser Bridge extension disconnected before answering. Retry in a few seconds.",
@@ -252,15 +230,16 @@ start();
 // dismissed. They are queued per tab and appended to the next tool result.
 const notices = new Map(); // tabId -> notice objects
 let lastTabId = null; // the tab the agent most recently worked in
-async function cdp(tabId, method, params) {
+async function pageCommand(tabId, type, args) {
   lastTabId = tabId;
-  const r = await call({ type: "cdp", tabId, method, params });
+  const r = await call({ type, tabId, ...args });
   if (r?.__bridgeNotices) {
     notices.set(tabId, [...(notices.get(tabId) ?? []), ...r.__bridgeNotices]);
     delete r.__bridgeNotices;
   }
   return r;
 }
+const cdp = (tabId, method, params) => pageCommand(tabId, "cdp", { method, params });
 
 function describeNotice(n) {
   if (n.kind === "filechooser")
@@ -748,7 +727,9 @@ async function waitForLoad(tabId) {
 const server = new McpServer(
   { name: "browser-bridge", version },
   {
-    instructions: `Browser Bridge works in the user's own Chrome. Use the tab ID supplied by the browse prompt or returned by tabs_create. If you need to discover other tabs or profiles, call tabs_context. Tabs you open sit in a 🌉 tab group.
+    instructions: `Browser Bridge works in the user's own Chrome. Use the tab ID from the browse prompt, tabs_create or an openedTab notice. If you need the user's selected tab, call tab_context. Keep using the same ID even if focus changes. Tabs you create sit in a 🌉 tab group.
+
+Prefer a dedicated tool or an API over this MCP when it can accomplish the step. Use Browser Bridge when neither is suitable or when the task calls for interacting with or verifying the UI itself.
 
 When coordinating a user request, keep ownership of the overall task, content, and decisions. Use a companion subagent, delegate discrete pieces of browser work by default, not the whole task. For every handoff, give the companion all context it needs: the goal, relevant facts and prior actions, the target tab if known, the authorized outcome, what to verify, and what is out of scope. Reuse the companion.
 
@@ -792,7 +773,7 @@ const tool = (name, description, shape, fn) =>
 const tabIdParam = z
   .number()
   .describe(
-    "Tab ID to act on. Use tabs_context first if you don't have a valid tab ID.",
+    "Tab ID to act on. Use tab_context if you need the user's selected tab.",
   );
 const refParam = z
   .string()
@@ -800,12 +781,47 @@ const refParam = z
     'Element reference ID from the read_page or find tools (e.g., "ref_1", "ref_2")',
   );
 
-const controllable = (url) =>
-  /^(https?|file):/.test(url) &&
-  !/^https:\/\/(chromewebstore\.google\.com|chrome\.google\.com\/webstore)/.test(
-    url,
-  );
-const getTabs = () => (upstream ? call({ type: "tabs.list" }) : listTabs());
+// Ask each profile for focus information, then read only the winning tab.
+async function selectedTab() {
+  try {
+    const answers = await broadcast({ type: "tabs.current" });
+    const candidates = answers
+      .filter(Boolean)
+      .sort((a, b) => b.focusedAt - a.focusedAt);
+    const focused = candidates.filter((t) => t.focused);
+    let current;
+    if (focused.length === 1) current = focused[0];
+    else if (
+      !focused.length &&
+      (candidates.length === 1 ||
+        candidates[0]?.focusedAt > candidates[1]?.focusedAt)
+    )
+      current = candidates[0];
+    if (!current)
+      throw new Error(
+        "Could not tell which Chrome window was last focused. Focus the intended Chrome window and retry.",
+      );
+    const { tabId } = current;
+    const target = await call({ type: "tabs.info", tabId });
+    if (!target?.active || target.tabId !== tabId)
+      throw new Error("The selected Chrome tab changed. Retry the request.");
+    let { profile } = current;
+    // An already-running 0.10 primary labels IDs only in its routing list.
+    if (!profile && upstream)
+      profile = (await call({ type: "tabs.list" })).find(
+        (t) => t.tabId === tabId,
+      )?.profile;
+    if (!profile)
+      throw new Error("Could not identify the selected Chrome profile.");
+    const { title, host, controllable } = target;
+    return { tabId, profile, title, host, controllable };
+  } catch (error) {
+    if (!error.message.includes("unknown message type tabs.")) throw error;
+    throw new Error(
+      "Selected-tab discovery needs Browser Bridge extension 0.11.0 or newer. Run npm run reload from server/ and retry.",
+    );
+  }
+}
 
 server.registerPrompt(
   "browse",
@@ -821,47 +837,13 @@ server.registerPrompt(
     },
   },
   async ({ request }) => {
-    const answers = await broadcast({ type: "tabs.current" }).catch((error) => {
-      if (!error.message.includes("unknown message type tabs.current"))
-        throw error;
-      throw new Error(
-        "The browse prompt needs Browser Bridge extension 0.9.0 or newer. Run npm run reload from server/ and retry.",
-      );
-    });
-    const tabs = await getTabs();
-    const candidates = answers
-      .filter(Boolean)
-      .sort((a, b) => b.focusedAt - a.focusedAt);
-    const focused = candidates.filter((t) => t.focused);
-    let current;
-    if (focused.length === 1) current = focused[0];
-    // With Chrome in the background, don't guess if a profile failed to answer.
-    else if (
-      !focused.length &&
-      answers.length >= new Set(tabs.map((t) => t.profile)).size
-    ) {
-      if (
-        candidates.length === 1 ||
-        candidates[0]?.focusedAt > candidates[1]?.focusedAt
-      )
-        current = candidates[0];
-    }
-    if (!current)
-      throw new Error(
-        "Could not tell which Chrome window was last focused. Focus the intended Chrome window and retry.",
-      );
-    const target = tabs.find((t) => t.tabId === current.tabId && t.active);
-    if (!target)
-      throw new Error(
-        "The selected Chrome tab changed. Retry the browse command.",
-      );
-    const { tabId, windowId, profile, title, url } = target;
-    if (!controllable(url))
+    const target = await selectedTab();
+    if (!target.controllable)
       throw new Error(
         "Browser Bridge cannot capture this tab. Select a normal web page in Chrome and retry.",
       );
-    const context = `User request: ${request}\n\nCurrent tab: ${JSON.stringify({ tabId, windowId, profile, title, url })}`;
-    const { content } = withNotices(tabId, await screenshot(tabId));
+    const context = `User request: ${request}\n\nCurrent tab: ${JSON.stringify(target)}`;
+    const { content } = withNotices(target.tabId, await screenshot(target.tabId));
     return {
       messages: [...text(context).content, ...content].map((content) => ({
         role: "user",
@@ -872,37 +854,10 @@ server.registerPrompt(
 );
 
 tool(
-  "tabs_context",
-  "Discover open tabs and profiles in the user's Chrome: tab IDs, titles, URLs, and which tab is active in each window. Not needed when you already have the tab ID. Tabs marked controllable: false (browser pages like chrome://) can be seen but not read or acted on. When several profiles are listed, each has its own sign-ins: work in the tab, or create a tab in the profile, whose sign-ins fit the task.",
+  "tab_context",
+  "Get the selected tab in the last-focused Chrome window: tabId, profile, title, host and controllable. No screenshot or full URL. If needed, read location.href with javascript_tool. Tabs marked controllable: false cannot be read or acted on.",
   {},
-  async () => {
-    const tabs = await getTabs();
-    const result = text(
-      tabs.map((t) => ({ ...t, controllable: controllable(t.url) })),
-    );
-    const profiles = [...new Set(tabs.map((t) => t.profile))];
-    if (profiles.length > 1)
-      result.content.push({
-        type: "text",
-        text: `${profiles.length} Chrome profiles are connected (${profiles.join(", ")}), each signed in to its own accounts. Choose by what the task needs; tabs_create takes a profile.`,
-      });
-    // The server and the unpacked extension update separately; say so when they drift.
-    const v = await broadcast({ type: "version" }).then(
-      (rs) =>
-        rs
-          .map((r) => r?.version ?? "0")
-          .sort((a, b) =>
-            a.localeCompare(b, undefined, { numeric: true }),
-          )[0] ?? "0",
-      () => "0",
-    );
-    if (olderThan(v, MIN_EXTENSION))
-      result.content.push({
-        type: "text",
-        text: `Note: the Browser Bridge extension loaded in Chrome (${v === "0" ? "older than 0.6.0" : v}) is older than this server expects (${MIN_EXTENSION}). Until it is reloaded at chrome://extensions, JavaScript dialogs can freeze a tab and file-picker suppression goes unreported.`,
-      });
-    return result;
-  },
+  async () => text(await selectedTab()),
 );
 
 // The tab opens in the background and stays there: the person keeps the tab
@@ -921,35 +876,24 @@ tool(
       .string()
       .optional()
       .describe(
-        "Which Chrome profile to open the tab in, by the profile label tabs_context shows. Default: the profile of the tab you last worked in, else the most recently connected profile.",
+        "Profile label from tab_context or browse. Default: the profile of the tab you last worked in, else the most recently connected profile.",
       ),
   },
   async ({ active = false, profile }) => {
-    // A tab from another profile can't place the new one, so only pass it when it fits.
-    const near =
-      !profile || (await profileOf(lastTabId)) === profile ? lastTabId : null;
     return text(
       await call({
         type: "tabs.create",
         url: "about:blank",
         active,
-        nearTabId: near,
+        nearTabId: lastTabId,
         profile,
       }),
     );
   },
 );
-const profileOf = async (tabId) =>
-  tabId == null
-    ? null
-    : upstream
-      ? (await call({ type: "tabs.list" })).find((t) => t.tabId === tabId)
-          ?.profile
-      : (tabOwner.get(tabId)?.profile ?? null);
-
 tool(
   "tabs_close",
-  "Close a tab by its tab ID. Call tabs_context if you need to find the ID.",
+  "Close a tab by its tab ID.",
   { tabId: tabIdParam },
   async ({ tabId }) => {
     await silencePrompt(tabId); // closing is leaving; the extension also accepts a prompt that shows regardless
@@ -996,9 +940,7 @@ tool(
       await silencePrompt(tabId);
     }
     if (force)
-      await call({
-        type: "dialogs.policy",
-        tabId,
+      await pageCommand(tabId, "dialogs.policy", {
         acceptBeforeunload: true,
       }).catch(() => {});
     let result, errorText;
@@ -1219,9 +1161,7 @@ tool(
       .describe("Regex to filter messages, e.g. 'error|warning' or 'MyApp'."),
   },
   async ({ tabId, onlyErrors, clear, pattern }) => {
-    const { entries, justAttached } = await call({
-      type: "console.read",
-      tabId,
+    const { entries, justAttached } = await pageCommand(tabId, "console.read", {
       clear: clear ?? false,
     });
     let out = entries;
@@ -1273,9 +1213,7 @@ tool(
       .describe("Maximum number of requests to return (default: 100)."),
   },
   async ({ tabId, urlPattern, clear, limit }) => {
-    const { entries, justAttached } = await call({
-      type: "network.read",
-      tabId,
+    const { entries, justAttached } = await pageCommand(tabId, "network.read", {
       clear: clear ?? false,
     });
     let out = entries;
@@ -1316,7 +1254,7 @@ const computerActions = [
 ];
 tool(
   "computer",
-  "Use a mouse and keyboard to interact with the page in a tab, and take screenshots. Click by element ref (from read_page or find) or by screenshot coordinates. If you don't have a valid tab ID, use tabs_context first.",
+  "Use a mouse and keyboard to interact with the page in a tab, and take screenshots. Click by element ref (from read_page or find) or by screenshot coordinates.",
   {
     action: z
       .enum(computerActions)
