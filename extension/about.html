@@ -192,8 +192,9 @@ footer{color:var(--muted);font-size:14.5px;border-top:1px solid var(--line);padd
 
 <section>
   <h2>Which tabs the agent gets</h2>
-  <p><code>tab_context</code> reports only the selected tab in your last-focused Chrome window: its ID, profile, title, host and whether it can be controlled. <code>/browse</code> sends your request and those details as text. The agent can request a screenshot separately with <code>computer</code>.</p>
-  <p>If a page opens another tab during or shortly after an agent action, the extension uses Chrome's <code>webNavigation</code> permission to report the new tab ID and host to the agent working on the source tab.</p>
+  <p><code>tab_context</code> reports only the selected tab in your last-focused Chrome window: its ID, profile, title, URL and whether it can be controlled. <code>/browse</code> sends your request and those details as text. The agent can request a screenshot separately with <code>computer</code>.</p>
+  <p>If a page opens another tab during or shortly after an agent action, the extension uses Chrome's <code>webNavigation</code> permission to report the new tab ID and URL to the agent working on the source tab.</p>
+  <p>In both cases, the URL includes the protocol, host, non-default port and path. The extension omits credentials, query and fragment.</p>
   <p>This limits discovery, not access. An agent with a tab ID can still work in that tab in any connected profile, subject to Chrome's restrictions. Chrome's own pages, like <code>chrome://extensions</code>, cannot be read or controlled. To keep your main logins separate, load the extension only in a dedicated profile.</p>
 </section>
 

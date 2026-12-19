@@ -35,7 +35,7 @@ Create a temporary directory with a fresh profile and a copy of `extension/`. In
 
 Launch the installed Google Chrome with `--headless=new --user-data-dir=<temporary-profile> --remote-debugging-pipe --enable-unsafe-extension-debugging`. Load the copy by sending `Extensions.loadUnpacked` over the Chrome DevTools Protocol pipe with its absolute `path`. The startup order depends on the check:
 
-- **Selected tab:** Start `BRIDGE_PORT=18338 npm run test:e2e -- --browse-only` first. During startup, launch Chrome at `http://127.0.0.1:18444/?browse-fixture` and load the copy. Keep the fixture selected. Verify that `browse` returns one text message, a separate screenshot returns the fixture's pixels, and the selected tab and foreground app stay unchanged.
+- **Selected tab:** Start `BRIDGE_PORT=18338 npm run test:e2e -- --browse-only` first. During startup, launch Chrome at `http://127.0.0.1:18444/projects/42?browse-fixture#private` and load the copy. Keep the fixture selected. Verify that `browse` returns one text message, a separate screenshot returns the fixture's pixels, and the selected tab and foreground app stay unchanged.
 - **Full suite:** Launch Chrome first. Enable **Developer mode** at `chrome://extensions` in the disposable profile before loading the copy. Leave a blank tab selected and run `BRIDGE_PORT=18338 npm run test:e2e`. Owning the port lets the suite test disconnects, which it skips when another session owns the connection.
 
 In `finally`, close the disposable Chrome process and remove the temporary directory, including after failures.

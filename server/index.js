@@ -780,6 +780,8 @@ const refParam = z
 
 // Ask each profile for focus information, then read only the winning tab.
 async function selectedTab() {
+  const needsReload =
+    "Selected-tab discovery needs Browser Bridge extension 0.12.0 or newer. Run npm run reload from server/ and retry.";
   try {
     const answers = await broadcast({ type: "tabs.current" });
     const candidates = answers
@@ -802,6 +804,7 @@ async function selectedTab() {
     const target = await call({ type: "tabs.info", tabId });
     if (!target?.active || target.tabId !== tabId)
       throw new Error("The selected Chrome tab changed. Retry the request.");
+    if (target.url === undefined) throw new Error(needsReload);
     let { profile } = current;
     // An already-running 0.10 primary labels IDs only in its routing list.
     if (!profile && upstream)
@@ -810,13 +813,11 @@ async function selectedTab() {
       )?.profile;
     if (!profile)
       throw new Error("Could not identify the selected Chrome profile.");
-    const { title, host, controllable } = target;
-    return { tabId, profile, title, host, controllable };
+    const { title, url, controllable } = target;
+    return { tabId, profile, title, url, controllable };
   } catch (error) {
     if (!error.message.includes("unknown message type tabs.")) throw error;
-    throw new Error(
-      "Selected-tab discovery needs Browser Bridge extension 0.11.0 or newer. Run npm run reload from server/ and retry.",
-    );
+    throw new Error(needsReload);
   }
 }
 
@@ -848,7 +849,7 @@ server.registerPrompt(
 
 tool(
   "tab_context",
-  "Get the selected tab in the last-focused Chrome window: tabId, profile, title, host and controllable. No screenshot or full URL. If needed, read location.href with javascript_tool. Tabs marked controllable: false cannot be read or acted on.",
+  "Get the selected tab in the last-focused Chrome window: tabId, profile, title, url and controllable. The URL omits credentials, query and fragment. If needed, read location.href with javascript_tool. Tabs marked controllable: false cannot be read or acted on.",
   {},
   async () => text(await selectedTab()),
 );

@@ -39,6 +39,15 @@ function hostOf(url) {
   try { return new URL(url).host; } catch { return ""; }
 }
 
+function tabUrl(url) {
+  try {
+    const { protocol, host, pathname } = new URL(url);
+    // Opaque URLs such as data: can contain the whole document in the path.
+    if (!host && protocol !== "file:") return "";
+    return `${protocol}//${host}${pathname}`;
+  } catch { return ""; }
+}
+
 chrome.tabs.onRemoved.addListener((tabId) => tabs.delete(tabId));
 // tabs.onCreated can name the foreground tab as opener for a link clicked
 // in a background tab. Navigation targets identify the actual source.
@@ -46,7 +55,7 @@ chrome.webNavigation.onCreatedNavigationTarget.addListener(({ tabId, sourceTabId
   const opener = tabs.get(sourceTabId);
   if (!opener || !agentActive(opener)) return;
   tab(tabId);
-  opener.notices.push({ openedTab: { tabId, host: hostOf(url) } });
+  opener.notices.push({ openedTab: { tabId, url: tabUrl(url) } });
 });
 chrome.debugger.onDetach.addListener(({ tabId }) => { if (tabs.has(tabId)) tab(tabId).attached = false; });
 chrome.tabs.onUpdated.addListener((tabId, info) => {
@@ -244,9 +253,9 @@ const commands = {
     if (!t || (browseFixture && t.url !== browseFixture)) return null;
     const { windowId, groupId, active, url, title = "" } = t;
     const controllable = /^(https?|file):/.test(url) && !/^https:\/\/(chromewebstore\.google\.com|chrome\.google\.com\/webstore)/.test(url);
-    const host = hostOf(url);
+    const cleanUrl = tabUrl(url);
     // Chrome can use the URL itself as the title while a page loads.
-    return { tabId, windowId, groupId, active, title: title === url ? host : title, host, controllable };
+    return { tabId, windowId, groupId, active, title: title === url ? cleanUrl : title, url: cleanUrl, controllable };
   },
   "tabs.create": async ({ url, active = true, windowId, nearTabId }) => {
     // Open in the window of the tab the agent last worked in, not in whichever

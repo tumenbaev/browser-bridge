@@ -10,12 +10,12 @@ const WebSocket = require("ws");
 const jpeg = require("jpeg-js");
 const SERVER = new URL("../server/index.js", import.meta.url).pathname;
 const PAGE = "http://127.0.0.1:18444/";
-const BROWSE_PAGE = PAGE + "?browse-fixture";
+const BROWSE_PAGE = PAGE + "projects/42?browse-fixture#private";
 const PORT = Number(process.env.BRIDGE_PORT ?? 17333);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const html = readFileSync(new URL("./test-page.html", import.meta.url));
-const http = createServer((req, res) => res.end(req.url === "/?browse-fixture"
+const http = createServer((req, res) => res.end(req.url === "/projects/42?browse-fixture"
   ? '<title>Browse Fixture</title><body style="background:#f0f">Browse Fixture</body>'
   : html)).listen(18444, "127.0.0.1");
 
@@ -112,13 +112,15 @@ if (process.argv.includes("--browse-only")) {
     if (!personsTab) throw new Error(`Select ${BROWSE_PAGE} in the disposable Chrome while this suite is starting.`);
     const front0 = frontApp();
     decoy = JSON.parse((await call("tabs_create", { profile: personsTab.profile })).txt).tabId;
-    await call("navigate", { tabId: decoy, url: PAGE });
+    const decoyUrl = PAGE.replace("://", "://user:password@") + "other?token=secret#private";
+    await call("navigate", { tabId: decoy, url: decoyUrl });
+    check("tab metadata omits credentials, query and fragment", (await tabInfo(decoy))?.url === PAGE + "other");
     const browse = await c.rpc("prompts/get", { name: "browse", arguments: { request: "describe the page" } });
     const messages = browse.result?.messages;
     const metadata = JSON.parse(messages?.[0]?.content.text.match(/^User request: describe the page\n\nCurrent tab: (.+)$/)?.[1] ?? "{}");
     check("browse supplies the request and the selected tab, not the last tab worked in", metadata.tabId === personsTab.tabId &&
-      metadata.profile === personsTab.profile && metadata.title === "Browse Fixture" && metadata.host === new URL(BROWSE_PAGE).host &&
-      metadata.controllable === personsTab.controllable && JSON.stringify(Object.keys(metadata).sort()) === JSON.stringify(["controllable", "host", "profile", "tabId", "title"]), browse.error?.message);
+      metadata.profile === personsTab.profile && metadata.title === "Browse Fixture" && metadata.url === PAGE + "projects/42" && metadata.url === personsTab.url &&
+      metadata.controllable === personsTab.controllable && JSON.stringify(Object.keys(metadata).sort()) === JSON.stringify(["controllable", "profile", "tabId", "title", "url"]), browse.error?.message);
     check("browse returns only one text message", messages?.length === 1 && messages[0].role === "user" && messages[0].content.type === "text");
     const { img } = await computer({ action: "screenshot", tabId: personsTab.tabId });
     const pixels = img && locate(img, magenta);
@@ -467,13 +469,13 @@ try {
     const winner = candidates.find((t) => t.focused) ?? candidates.sort((a, b) => b.focusedAt - a.focusedAt)[0];
     const selected = await tabInfo(winner.tabId);
     check("tab_context exposes only the selected tab, not the background tab or its query", selected.active && ctx2.tabId === selected.tabId &&
-      ctx2.tabId !== tabId && ctx2.title === selected.title && ctx2.host === selected.host &&
+      ctx2.tabId !== tabId && ctx2.title === selected.title && ctx2.url === selected.url &&
       ctx2.controllable === selected.controllable && typeof ctx2.profile === "string" &&
-      JSON.stringify(Object.keys(ctx2).sort()) === JSON.stringify(["controllable", "host", "profile", "tabId", "title"]) &&
+      JSON.stringify(Object.keys(ctx2).sort()) === JSON.stringify(["controllable", "profile", "tabId", "title", "url"]) &&
       !ctx.all.includes("?second"));
   }
   const background = await tabInfo(tabId);
-  check("Chrome reports only host and port for a URL with a query", background.host === new URL(PAGE).host && !JSON.stringify(background).includes("?second"));
+  check("Chrome reports the URL without its query", background.url === PAGE && !JSON.stringify(background).includes("?second"));
 
   section("opened tab notices");
   const nonce = Date.now();
@@ -486,8 +488,8 @@ try {
   opened.add(child);
   const otherNotice = await call("get_page_text", { tabId: child });
   const notice = await call("read_console_messages", { tabId, pattern: "opened-tab-check" });
-  const expectedNote = `Note: ${JSON.stringify({ openedTab: { tabId: child, host: new URL(PAGE).host } })}`;
-  check("opened tab is reported only to its opener, once, with host only", !otherNotice.all.includes("openedTab") &&
+  const expectedNote = `Note: ${JSON.stringify({ openedTab: { tabId: child, url: PAGE + "opened" } })}`;
+  check("opened tab is reported only to its opener, once, with path but no query", !otherNotice.all.includes("openedTab") &&
     [clicked.all, notice.all].join("\n").split("\n").filter((line) => line.includes("openedTab")).join("\n") === expectedNote &&
     !(await call("javascript_tool", { action: "javascript_exec", tabId, text: "1" })).all.includes("openedTab"), clicked.all + " " + notice.all);
   await call("tabs_close", { tabId: child });

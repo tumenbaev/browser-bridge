@@ -24,7 +24,9 @@ Select a page in Chrome. In OpenCode, with the server registered as `browser-bri
 
 The `browse` prompt sends your request and the selected tab's metadata as text. It uses the last-focused Chrome window and leaves the tab selected. Screenshots require a separate `computer` call.
 
-In other clients, ask the agent to call `tab_context` without arguments. It returns `tabId`, `profile`, `title`, `host` (including a non-default port), and `controllable`. If Chrome can't identify the last-focused profile after a reload, focus the intended window and retry.
+In other clients, ask the agent to call `tab_context` without arguments. It returns the same metadata: `tabId`, `profile`, `title`, `url`, and `controllable`. If Chrome can't identify the last-focused profile after a reload, focus the intended window and retry.
+
+The `url` field includes the protocol, host, non-default port, and path, but omits credentials, query, and fragment. For example, `https://example.org:8443/projects/42?view=list#notes` becomes `https://example.org:8443/projects/42`.
 
 ## Tools
 
@@ -37,7 +39,7 @@ In other clients, ask the agent to call `tab_context` without arguments. It retu
 
 New tabs open in the background by default. Ask the agent to use `active: true` if you want to watch. The 🌉 group marks tabs the agent creates. It turns orange during activity and blue after 30 seconds of quiet or when the server disconnects.
 
-If an interaction opens another tab, look for `Note: {"openedTab":{"tabId":456,"host":"example.org"}}` in the result or the next page command on the source tab. Delayed popups can go unreported.
+If an interaction opens another tab, look for `Note: {"openedTab":{"tabId":456,"url":"https://example.org/docs"}}` in the result or the next page command on the source tab. Delayed popups can go unreported.
 
 Chrome displays a debugging banner while the extension is attached. The bridge answers agent-triggered JavaScript dialogs and reports them in tool results. If the page warns about unsaved changes, `navigate` leaves you on the page. **Retrying with `force: true` or closing the tab can discard those changes.**
 

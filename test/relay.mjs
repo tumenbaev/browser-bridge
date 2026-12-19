@@ -63,7 +63,7 @@ class FakeExt {
     this.name = name; this.tabId = tabId; this.reconnect = reconnect;
     this.answer = true; this.closeOnRequest = false; this.connected = false; this.got = [];
     this.current = { tabId, focused: false, focusedAt: 0 };
-    this.info = { tabId, windowId: tabId, title: name, host: "fake:8080", active: true, controllable: true };
+    this.info = { tabId, windowId: tabId, title: name, url: "https://fake:8080/projects/42", active: true, controllable: true };
   }
   connect() {
     this.ws = new WebSocket(URL_, { origin: EXT_ORIGIN });
@@ -79,7 +79,7 @@ class FakeExt {
       if (m.type === "cdp" && this.cdpReply) return this.ws.send(JSON.stringify({ id: m.id, result: this.cdpReply(m) }));
       if (m.type === "tabs.current" && this.current === undefined) return this.ws.send(JSON.stringify({ id: m.id, error: "unknown message type tabs.current" }));
       const result = {
-        "version": { version: "0.11.0", profileKey: this.name },
+        "version": { version: "0.12.0", profileKey: this.name },
         "tabs.current": this.current,
         "tabs.info": this.info,
         "tabs.has": m.tabId === this.tabId,
@@ -135,6 +135,10 @@ try {
   check("tab_context explains when the extension is too old", (await a.tabContext()).txt.includes("npm run reload"));
   check("browse explains when the extension is too old", (await browse(a)).error?.message.includes("npm run reload"));
   one.current = current;
+  const info = one.info;
+  one.info = { ...info, url: undefined, host: "fake:8080" };
+  check("browse suggests reloading a host-only extension", (await browse(a)).error?.message.includes("npm run reload"));
+  one.info = info;
 
   one.cdpReply = () => ({ result: { type: "number", value: 2 }, __bridgeNotices: [{ kind: "dialog", dialogType: "confirm", message: "Delete everything?", accepted: false }] });
   const noted = await a.tool("javascript_tool", { action: "javascript_exec", tabId: 1, text: "1 + 1" });
@@ -150,7 +154,7 @@ try {
   b = await new McpClient().init();
   check("second server joins as peer", b.log.includes("peer of an existing"));
   check("peer is relayed to the extension", (await activeName(b)) === "one");
-  const openedTab = { tabId: 1234, host: "example.org" };
+  const openedTab = { tabId: 1234, url: "https://example.org/docs" };
   one.cdpReply = () => ({ result: { type: "number", value: 2 }, __bridgeNotices: [{ kind: "filechooser" }, { openedTab }] });
   const relayed = await b.tool("javascript_tool", { action: "javascript_exec", tabId: 1, text: "1 + 1" });
   check("file picker and opened tab notices survive the relay to a peer", relayed.all.includes("file picker") && relayed.all.includes(JSON.stringify({ openedTab })));
@@ -166,7 +170,7 @@ try {
   check("ambiguous tab_context reads neither profile's metadata", (await a.tabContext()).err && !one.got.includes("tabs.info") && !two.got.includes("tabs.info"));
   check("ambiguous browse fails without taking a screenshot", (await browse(b)).error?.message.includes("Focus the intended Chrome window") && !one.got.includes("cdp") && !two.got.includes("cdp"));
   two.current.focusedAt = 20;
-  const expected = { tabId: 2, profile: "profile-2", title: "two", host: "fake:8080", controllable: true };
+  const expected = { tabId: 2, profile: "profile-2", title: "two", url: "https://fake:8080/projects/42", controllable: true };
   const ctx = await b.tabContext();
   check("peer sees only selected metadata and fetches no other titles or URLs", ctx.all === JSON.stringify(expected, null, 1) && !one.got.includes("tabs.info") && ![...one.got, ...two.got].includes("tabs.list"));
   const messages = (await browse(b)).result?.messages;
