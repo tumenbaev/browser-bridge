@@ -42,9 +42,9 @@ If your client supports companion agents, Browser Bridge recommends that the mai
 
 ### Start with the current page
 
-With the MCP server registered as `browser-bridge`, type `/browser-bridge:browse describe the page`. OpenCode attaches the selected tab's metadata and a viewport screenshot from the last-focused Chrome window before the model starts. It doesn't switch tabs or list your other tabs. The extension must be loaded in the target Chrome profile. The screenshot is sent to the model as part of your message; choose an image-capable model.
+With the MCP server registered as `browser-bridge`, type `/browser-bridge:browse describe the page`. OpenCode sends your request and the selected tab's metadata from the last-focused Chrome window as text. It doesn't take a screenshot, switch tabs or list your other tabs. The extension must be loaded in the target Chrome profile.
 
-Clients without `/browse` can call parameterless `tab_context` for the selected tab in the last-focused Chrome window across profiles. It returns only `tabId`, `profile`, `title`, `host` and `controllable`, without a URL, window ID or screenshot. `/browse` supplies the same metadata plus a screenshot. The host includes a non-default port; use `javascript_tool` to read `location.href` if the full URL is needed. Keep using known tab IDs even if focus changes.
+Clients without `/browse` can call parameterless `tab_context` for the same fields: `tabId`, `profile`, `title`, `host` and `controllable`. The host includes a non-default port; use `javascript_tool` to read `location.href` if the full URL is needed. Keep using known tab IDs even if focus changes. For a screenshot, call `computer` with `action: "screenshot"` and the tab ID.
 
 If Chrome cannot distinguish the last-focused profile after a reload, focus the intended window and retry.
 

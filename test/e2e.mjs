@@ -125,9 +125,10 @@ if (process.argv.includes("--browse-only")) {
     check("browse supplies the request and the selected tab, not the last tab worked in", metadata.tabId === personsTab.tabId &&
       metadata.profile === personsTab.profile && metadata.title === "Browse Fixture" && metadata.host === new URL(BROWSE_PAGE).host &&
       metadata.controllable === personsTab.controllable && JSON.stringify(Object.keys(metadata).sort()) === JSON.stringify(["controllable", "host", "profile", "tabId", "title"]), browse.error?.message);
-    const img = messages?.find((m) => m.content.type === "image")?.content;
+    check("browse returns only one text message", messages?.length === 1 && messages[0].role === "user" && messages[0].content.type === "text");
+    const { img } = await computer({ action: "screenshot", tabId: personsTab.tabId });
     const pixels = img && locate(img, magenta);
-    check("browse returns JPEG pixels from the selected fixture", img?.mimeType === "image/jpeg" && pixels.n > pixels.width * pixels.height / 8);
+    check("an explicit screenshot returns JPEG pixels from the selected fixture", img?.mimeType === "image/jpeg" && pixels.n > pixels.width * pixels.height / 8);
     check("browse leaves the selected tab and foreground app unchanged", (await tabInfo(personsTab.tabId))?.active && (await tabInfo(decoy))?.active === false && frontApp() === front0);
   } catch (e) {
     check("browse smoke test", false, e.message);

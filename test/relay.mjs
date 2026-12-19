@@ -165,25 +165,24 @@ try {
   one.got = []; two.got = [];
   check("ambiguous tab_context reads neither profile's metadata", (await a.tabContext()).err && !one.got.includes("tabs.info") && !two.got.includes("tabs.info"));
   check("ambiguous browse fails without taking a screenshot", (await browse(b)).error?.message.includes("Focus the intended Chrome window") && !one.got.includes("cdp") && !two.got.includes("cdp"));
-  const viewport = { result: { value: { sx: 0, sy: 0, w: 800, h: 600, dpr: 1 } } };
-  one.cdpReply = (m) => m.method === "Page.captureScreenshot" ? { data: "b25l" } : viewport;
-  two.cdpReply = (m) => m.method === "Page.captureScreenshot" ? { data: "dHdv" } : viewport;
   two.current.focusedAt = 20;
   const expected = { tabId: 2, profile: "profile-2", title: "two", host: "fake:8080", controllable: true };
   const ctx = await b.tabContext();
   check("peer sees only selected metadata and fetches no other titles or URLs", ctx.all === JSON.stringify(expected, null, 1) && !one.got.includes("tabs.info") && ![...one.got, ...two.got].includes("tabs.list"));
-  const snap = (await browse(b)).result?.messages?.map((m) => m.content);
-  check("browse through a peer includes the request, one last-focused tab, and that tab's image", snap?.length === 2 &&
-    snap[0].text === "User request: describe the page\n\nCurrent tab: " + JSON.stringify(expected) &&
-    snap[1].type === "image" && snap[1].mimeType === "image/jpeg" && snap[1].data === "dHdv" && !one.got.includes("cdp"));
+  const messages = (await browse(b)).result?.messages;
+  check("browse through a peer returns just the request and last-focused tab", messages?.length === 1 &&
+    messages[0].role === "user" && messages[0].content.type === "text" &&
+    messages[0].content.text === "User request: describe the page\n\nCurrent tab: " + JSON.stringify(expected));
   one.current.focused = true;
-  check("browse prefers the focused window to an older focus record", (await browse(a)).result?.messages[1]?.content.data === "b25l");
+  check("browse prefers the focused window to an older focus record", (await browse(a)).result?.messages[0]?.content.text ===
+    "User request: describe the page\n\nCurrent tab: " + JSON.stringify({ ...expected, tabId: 1, profile: "profile-1", title: "one" }));
+  check("browse never sends debugger commands to either profile", !one.got.includes("cdp") && !two.got.includes("cdp"));
   one.info.controllable = false;
   one.got = []; two.got = [];
   check("tab_context reports a restricted tab", (await selected(a)).controllable === false);
-  check("browse refuses a restricted tab without substituting another", (await browse(a)).error?.message.includes("cannot capture this tab") && !one.got.includes("cdp") && !two.got.includes("cdp"));
+  check("browse refuses a restricted tab without substituting another", (await browse(a)).error?.message.includes("cannot control this tab") && !one.got.includes("cdp") && !two.got.includes("cdp"));
   one.info.active = false;
-  check("a changed selection fails before capture", (await a.tabContext()).err && (await browse(a)).error?.message.includes("changed") && !one.got.includes("cdp"));
+  check("a changed selection fails before returning metadata", (await a.tabContext()).err && (await browse(a)).error?.message.includes("changed") && !one.got.includes("cdp"));
   one.info.active = one.info.controllable = true;
 
   one.got = []; two.got = [];

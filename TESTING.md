@@ -4,7 +4,7 @@ How this repo is tested, and a log of what testing found. Newest first.
 
 ## The two suites
 
-`npm test` in `server/` runs both. Latest: 37 relay and 135 e2e checks passed in 50s. The disconnect scenario was skipped because another session owned the port. Relay takes about 30s, e2e about 25s as a peer or 45s with disconnect checks; each aborts itself past 2 or 3 minutes, naming the last check that passed.
+`npm test` in `server/` runs both. Latest: 38 relay and 135 e2e checks passed in 50s. The disconnect scenario was skipped because another session owned the port. Relay takes about 30s, e2e about 25s as a peer or 45s with disconnect checks; each aborts itself past 2 or 3 minutes, naming the last check that passed.
 
 **`test:relay`** needs no browser: fake extensions talk to real server processes on a separate port.
 
@@ -13,7 +13,7 @@ How this repo is tested, and a log of what testing found. Newest first.
 - No extension: clear error after 12s, not a hang. Drops mid-call fail in milliseconds
 - Server exits when its client goes away (no orphans)
 - Two profiles: ownership by ID without listing tabs, `tabs_create` targets a profile, a label survives a reconnect, one closing leaves the other
-- **`tab_context` and `browse`**: only the selected tab's metadata, host instead of URL, the correct profile's image through a peer, ambiguous, changed and restricted tabs not captured, old extension error
+- **`tab_context` and `browse`**: selected tab's metadata only, host instead of URL, text-only prompt through a peer, no debugger commands, ambiguous, changed and restricted tabs, old extension error
 - Notices reach the tool result once, including through a peer
 - Outdated extension is called out; a stuck `tabs_close` explains itself after 10s
 
@@ -31,13 +31,15 @@ How this repo is tested, and a log of what testing found. Newest first.
 - **Error paths**: every `computer` action's bad arguments, unknown tabs, page exceptions
 - **Hidden tabs**: a click on a covered tab is fast and reports the switch; reading needs no switch
 - **Discovery**: no global listing tool, only the selected tab or an ambiguity error, no query strings, real modified link click reports the new ID and host once on the source tab
-- **`browse` target**: for the JPEG check, run `npm run test:e2e -- --browse-only` with a disposable Chrome and select `http://127.0.0.1:18444/?browse-fixture` during startup. This checks the returned pixels against the fixture without the default suite attaching to your selected page.
+- **`browse` target**: run `npm run test:e2e -- --browse-only` with a disposable Chrome and select `http://127.0.0.1:18444/?browse-fixture` during startup. The prompt must return one text message for the selected tab. A separate screenshot command must return the fixture's pixels.
 - **Sessions**: a second server acts on the same tab; a reply for a dead connection is withheld
 - **The extension itself**: popup and about page render; no errors logged and nothing printed to its console all run, including a stretch with no server; a refused `fetch` is silent
 
 Not covered: `read_page`/`find` inside iframes (not implemented); service worker suspension (can't be forced); delayed popups outside the activity window; Windows/Linux; real sites. About one run in ten dies with a `computer` timeout; the suite names where.
 
 ## Log
+
+**Text-only `browse`.** The new single-message check failed against the old prompt in Chrome: it attached a JPEG. After removing the capture, all four `--browse-only` checks passed, including the explicit screenshot.
 
 **Selected-tab discovery.** Previously a new background tab and full URLs appeared in `tabs_context`. With two connected Chrome profiles, `tab_context` returned just the five selected-tab fields. Reloading only one profile left the other on old code; reload now covers both. With no focus history after reload, discovery asks for focus rather than guessing. Narrow windows also exposed offscreen pixel and drag targets; the fixture now fits a 568px viewport.
 

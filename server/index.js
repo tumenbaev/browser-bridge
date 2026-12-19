@@ -827,7 +827,7 @@ server.registerPrompt(
   "browse",
   {
     description:
-      "Start with the selected tab in the last-focused Chrome window and a screenshot.",
+      "Start with the selected tab's metadata from the last-focused Chrome window, without a screenshot.",
     argsSchema: {
       request: z
         .string()
@@ -840,15 +840,11 @@ server.registerPrompt(
     const target = await selectedTab();
     if (!target.controllable)
       throw new Error(
-        "Browser Bridge cannot capture this tab. Select a normal web page in Chrome and retry.",
+        "Browser Bridge cannot control this tab. Select a normal web page in Chrome and retry.",
       );
     const context = `User request: ${request}\n\nCurrent tab: ${JSON.stringify(target)}`;
-    const { content } = withNotices(target.tabId, await screenshot(target.tabId));
     return {
-      messages: [...text(context).content, ...content].map((content) => ({
-        role: "user",
-        content,
-      })),
+      messages: [{ role: "user", content: { type: "text", text: context } }],
     };
   },
 );

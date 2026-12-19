@@ -11,6 +11,13 @@ Instructions for AI agents (and people) changing this repo. `CLAUDE.md` is a sym
 - **Know how long a command should take, and act when it doesn't.** Measured: `test:relay` takes about 30 seconds, `test:e2e` about 45. Both abort themselves with the name of the stuck check (after 2 and 3 minutes). Measure, don't estimate: the first numbers written here were guesses and were off by 4x. When anything runs well past its usual time, stop and investigate: don't keep waiting, and don't make the person ask.
 - Keep `TESTING.md` current: what is covered, what is not and why, and a short log of what testing found. Concise and scannable.
 
+### Isolated Chrome for `/browse`
+
+1. Copy `extension/` to a temporary directory. In the copy's `background.js`, set `SERVER` to `127.0.0.1:18338` (or another free port).
+2. From `server/`, start `BRIDGE_PORT=18338 npm run test:e2e -- --browse-only` using the same port.
+3. During startup, launch the installed Google Chrome at `http://127.0.0.1:18444/?browse-fixture` with `--headless=new --user-data-dir=<temporary-profile> --remote-debugging-pipe --enable-unsafe-extension-debugging`. Load the extension copy with `Extensions.loadUnpacked` over the pipe.
+4. Close the isolated Chrome instance and remove the temporary files after each run, including failures.
+
 ## Extension changes
 
 - Never ask for a manual reload at `chrome://extensions`. Use `npm run reload`, or `npm run dev` to reload on every change. The one exception is an edit that stops the extension from starting.
