@@ -139,10 +139,8 @@ async function broadcast(msg, timeoutMs) {
 }
 
 function start() {
-  // Plain HTTP on the same port says who we are. The extension asks this before
-  // it opens a WebSocket: Chrome prints an error on chrome://extensions for a
-  // refused WebSocket, which code can't catch, and nothing for a refused fetch.
-  // No CORS headers, so a web page can't read the answer.
+  // Identify the server for the extension's connection probe. Omit CORS
+  // headers to keep the response private from cross-origin pages.
   const http = createServer((req, res) => {
     res.writeHead(200, {
       "content-type": "application/json",
@@ -645,12 +643,9 @@ async function evalJs(tabId, expression) {
   return r.result;
 }
 
-// Chrome brings a tab to the foreground to show a "Leave site?" prompt, even
-// though the extension answers it at once (measured: a background tab was the
-// active one right after). So the prompt must never appear. Before leaving a
-// page, the bridge asks the page's own handlers whether they would object, by
-// dispatching a beforeunload event that unloads nothing, and when it is going
-// to leave anyway it first takes away their means of objecting.
+// Chrome activates the tab before the extension can answer a "Leave site?"
+// prompt. Check the page's handlers before navigating and suppress the
+// prompt for forced navigation and tab closure. Link clicks bypass this check.
 const WOULD_PROMPT = `(() => {
   // Chrome only shows the prompt once the page has had a user gesture, and a
   // page restored from the back/forward cache has had none.
@@ -665,6 +660,8 @@ const WOULD_PROMPT = `(() => {
   let r = null; try { r = typeof h === "function" ? h.call(window, e) : null; } catch {}
   return flagged || e.defaultPrevented || (r != null && r !== false);
 })()`;
+// Existing window listeners can run before a new capture listener. Neutralize
+// the ways they request a prompt rather than relying on listener order.
 const SILENCE_PROMPT = `(() => {
   const p = BeforeUnloadEvent.prototype;
   Object.defineProperty(p, "returnValue", { configurable: true, get: () => "", set: () => {} });
@@ -856,8 +853,6 @@ tool(
   async () => text(await selectedTab()),
 );
 
-// The tab opens in the background and stays there: the person keeps the tab
-// they were looking at, and every tool works on a hidden tab.
 tool(
   "tabs_create",
   "Creates a new empty tab in the user's Chrome, next to the tab you last worked in and in the 🌉 tab group, and returns its tab ID. Use navigate to load a URL in it. The tab opens in the background so the user keeps the tab they are looking at; pass active: true only when the user has asked to watch you work.",
@@ -924,11 +919,6 @@ tool(
   async ({ url, tabId, force }) => {
     await cdp(tabId, "Page.enable");
     refMaps.delete(tabId); // old refs die with the old document, even when the navigation fails (error page)
-    // A page with unsaved changes would answer a navigation with a "Leave site?"
-    // prompt, which Chrome shows in the foreground. So the page is asked first:
-    // without force the navigation is held back here, with force the page's
-    // objection is silenced. Should a prompt show regardless, the extension
-    // answers it the same way and reports which as a notice.
     const HELD =
       "The page asked to confirm leaving because of unsaved changes, so the navigation was cancelled and the tab is still on the same page. Pass force: true to discard the changes and navigate anyway.";
     if (await wouldPrompt(tabId)) {
@@ -1390,9 +1380,7 @@ tool(
           left: [-d, 0],
           right: [d, 0],
         }[a.scroll_direction];
-        // A wheel event returns on a hidden tab thanks to focus emulation (see the
-        // extension's attach). Should Chrome still withhold it, as in a minimized
-        // window, move the scroll position from inside the page instead.
+        // Fall back to in-page scrolling if a minimized window stalls wheel input.
         const wheel = mouse(tabId, "mouseWheel", p.x, p.y, {
           deltaX: dx,
           deltaY: dy,

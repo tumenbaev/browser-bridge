@@ -142,7 +142,7 @@ footer{color:var(--muted);font-size:14.5px;border-top:1px solid var(--line);padd
       <text class="d-l" x="728" y="274" text-anchor="middle">(DevTools Protocol)</text>
     </svg>
   </div>
-  <figcaption>Nothing outside Chrome can call into an extension. An extension can only connect out, so the extension opens the WebSocket and the MCP server waits for it. That one connection is the bridge.</figcaption>
+  <figcaption>The extension opens a WebSocket connection to the local MCP server. Commands and results travel over that connection.</figcaption>
 </figure>
 
 <section>
@@ -192,17 +192,16 @@ footer{color:var(--muted);font-size:14.5px;border-top:1px solid var(--line);padd
 
 <section>
   <h2>Which tabs the agent gets</h2>
-  <p><code>tab_context</code> reports only the selected tab in your last-focused Chrome window: its ID, profile, title, host and whether it can be controlled. <code>/browse</code> adds a screenshot. Neither lists your other tabs.</p>
+  <p><code>tab_context</code> reports only the selected tab in your last-focused Chrome window: its ID, profile, title, host and whether it can be controlled. <code>/browse</code> sends your request and those details as text. The agent can request a screenshot separately with <code>computer</code>.</p>
   <p>If a page opens another tab during or shortly after an agent action, the extension uses Chrome's <code>webNavigation</code> permission to report the new tab ID and host to the agent working on the source tab.</p>
   <p>This limits discovery, not access. An agent with a tab ID can still work in that tab in any connected profile, subject to Chrome's restrictions. Chrome's own pages, like <code>chrome://extensions</code>, cannot be read or controlled. To keep your main logins separate, load the extension only in a dedicated profile.</p>
 </section>
 
 <section>
-  <h2>What keeps it safe, and what does not</h2>
+  <h2>Access and limits</h2>
   <ul class="plain">
-    <li>The server listens on <code>127.0.0.1</code> only and accepts a WebSocket only from this extension's ID. Browsers always send a truthful Origin header, so web pages and other extensions are rejected.</li>
-    <li>A program already running on the machine could fake that header. This is not a defense against malware.</li>
-    <li>The agent can reach every logged-in tab, so any page it reads could try to steer it toward the others. There is no per-tab scoping and there are no confirmation prompts yet.</li>
+    <li>The server listens only on <code>127.0.0.1</code>. It checks the browser's <code>Origin</code> header to block web pages and other extensions. A local program could fake that header.</li>
+    <li>A page can try to steer the agent toward other signed-in tabs. The bridge has no per-site allowlist or confirmation prompts.</li>
   </ul>
 </section>
 

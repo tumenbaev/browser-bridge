@@ -1,65 +1,59 @@
 # Browser Bridge
 
-A Chrome extension plus a local MCP server that lets AI agents (Antigravity, Claude Code, or any other) control your real, logged-in Chrome. You can think of it as an open source alternative to Claude for Chrome, built a slightly different way.
-
-- **The bridge connection is local.** Extension ↔ localhost WebSocket ↔ MCP server, no third-party relay, no accounts.
-- **Any MCP client can drive it**, not just one product.
-- **The codebase is deliberately small**: two files. The extension is one background script acting as a thin relay into Chrome; the MCP server is one file holding all the logic, talking to the extension over the local WebSocket.
-- **Tool names and input shapes generally follow Claude for Chrome's.** The implementation is independent.
-
-Tools that are features of the Claude product rather than browser primitives are left out: image/file upload, GIF recording, plan approval, shortcuts, window resizing. Also not replicated yet: Claude for Chrome's guardrails (site permissions, blocked categories, confirmation prompts) - see Known gaps.
-
-## How it works
-
-- `extension/` - Manifest V3, thin relay. Connects to `ws://127.0.0.1:17333`, forwards Chrome DevTools Protocol (CDP) commands to tabs through `chrome.debugger`, buffers console/network events per tab, and answers JavaScript dialogs the agent triggers. Its toolbar popup shows connection status and links to a short "How it works" page. Pings every 20s to keep the service worker alive, and a `chrome.alarms` tick every 30s wakes it to look for a server again.
-- `server/` - Node MCP server over stdio that also hosts the WebSocket. All logic lives here, so most changes need no extension reload. Tools: `tab_context`, `tabs_create`, `tabs_close`, `navigate`, `computer`, `read_page`, `find`, `form_input`, `get_page_text`, `javascript_tool`, `read_console_messages`, `read_network_requests`.
-
-Design choices:
-
-- **`chrome.debugger`, not content scripts.** Trusted input events, the accessibility tree and screenshots, on any site. Cost: the "started debugging this browser" bar while attached.
-- **WebSocket, not native messaging.** Native messaging needs a host manifest installed per operating system; this needs one command.
-- **Refs.** `read_page` and `find` hand out `ref_N` ids that clicks and `form_input` resolve back to elements. Refs reset on navigation. `find` is text matching over the accessibility tree, not an LLM call.
-- **One server process per client, coordinated.** This is a stdio MCP server, so each agent session runs its own copy. The first one owns port 17333 and the extension; later ones relay through it, and take over if it exits.
-- **Native UI never opens.** Synthetic input can open Chrome's context menu, `<select>` popups and file pickers but can never close them, and an open native menu stalls tab closing browser-wide. All three are prevented; page-drawn context menus still work.
-- **Dialogs never freeze the tab.** `alert`/`confirm`/`prompt` dialogs the agent causes are answered at once and reported in the next result. Ones a person causes are left alone. A "Leave site?" prompt would make Chrome bring the tab to the foreground, so it never shows: before leaving a page the bridge asks the page's own handlers whether they would object, holds a plain `navigate` back if so, and silences them for a forced navigation or a close.
-- **Screenshots are 1:1 with click coordinates**, whatever the display scaling.
-- **New tabs open in the background**, in the window the agent last worked in, and never in a window of their own. `tabs_create` keeps the tab you are looking at unless you ask the agent to work in the foreground (`active: true`). Every tool works on a hidden tab, mouse input included, so the agent never switches your window to its tab.
-- **The agent's tabs are marked.** Tabs it opens sit in a 🌉 group. The group turns orange when the agent works in one of its tabs and blue after 30 seconds of quiet or when the server disconnects. Your own tabs are never grouped.
-- **Quiet when idle.** With no server running the extension knocks with `fetch` every 2s, which Chrome doesn't log, and only then opens the WebSocket.
-- **Several profiles at once.** Each Chrome profile with the extension loaded connects. A command goes to the profile that owns its tab, and `tabs_create` takes a `profile`.
-- **Origin check, not a token.** The extension ID is fixed, and the server only accepts connections whose `Origin` is that ID, which pages and other extensions can't forge. A local process could, so this isn't a defense against malware on the machine.
-- **Discovery is not a permission boundary.** There is no global tab list, but the agent can access any known tab ID in connected profiles, subject to Chrome's restrictions. Claude for Chrome only reaches tabs in its own tab group.
-
-Known gaps: no per-origin allowlist or confirmations yet. `read_page` and `find` don't see inside iframes (coordinate clicks do reach them). Sessions share tabs with no locking between them.
+Browser Bridge lets an AI agent use the Chrome profiles you're already signed into. Your MCP client starts a local Node.js server, and the Chrome extension connects to it over WebSocket at `127.0.0.1:17333`. The bridge requires no account or external relay.
 
 ## Setup
 
-1. `cd server && npm install`
-2. In Chrome, open `chrome://extensions`, turn on Developer mode, click "Load unpacked" and pick the `extension/` folder. The extension only reaches tabs in the Chrome profile it is loaded in; load it in each profile the agent should be able to use.
-3. Register the server with your MCP client, e.g. `claude mcp add -s user browser-bridge -- node <repo>/server/index.js`
+1. Install Node.js and Google Chrome. From the repository root, run `cd server && npm install`.
+2. Open `chrome://extensions`, turn on **Developer mode**, choose **Load unpacked**, and select the `extension/` folder. Repeat for each profile you want to connect.
+3. Configure your MCP client to run `node` with the absolute path to `server/index.js`. For example, in Claude Code:
 
-If your client supports companion agents, Browser Bridge recommends that the main agent coordinate the task and delegate individual browser steps with context and explicit limits. This is guidance, not a requirement; a single agent can still use the tools directly.
+   ```sh
+   claude mcp add -s user browser-bridge -- node /absolute/path/to/browser-bridge/server/index.js
+   ```
 
-### Start with the current page
+Use a client you trust. The agent can read pages, run JavaScript, and act with your signed-in permissions. To keep your main logins separate, load the extension only in a dedicated profile. See [Access and limits](#access-and-limits).
 
-With the MCP server registered as `browser-bridge`, type `/browser-bridge:browse describe the page`. OpenCode sends your request and the selected tab's metadata from the last-focused Chrome window as text. It doesn't take a screenshot, switch tabs or list your other tabs. The extension must be loaded in the target Chrome profile.
+## Start with the current page
 
-Clients without `/browse` can call parameterless `tab_context` for the same fields: `tabId`, `profile`, `title`, `host` and `controllable`. The host includes a non-default port; use `javascript_tool` to read `location.href` if the full URL is needed. Keep using known tab IDs even if focus changes. For a screenshot, call `computer` with `action: "screenshot"` and the tab ID.
+Select a page in Chrome. In OpenCode, with the server registered as `browser-bridge`, try:
 
-If Chrome cannot distinguish the last-focused profile after a reload, focus the intended window and retry.
+```text
+/browser-bridge:browse describe the page
+```
 
-When a page opens a tab during or shortly after an interaction, look for `Note: {"openedTab":{"tabId":456,"host":"example.org"}}` on the result or the next page command on the source tab. This is best effort. The extension uses `webNavigation.onCreatedNavigationTarget` to identify the source, not the foreground tab. The host can be empty.
+The `browse` prompt sends your request and the selected tab's metadata as text. It uses the last-focused Chrome window and leaves the tab selected. Screenshots require a separate `computer` call.
 
-### Updating
+In other clients, ask the agent to call `tab_context` without arguments. It returns `tabId`, `profile`, `title`, `host` (including a non-default port), and `controllable`. If Chrome can't identify the last-focused profile after a reload, focus the intended window and retry.
 
-Loading the extension is the only time you need `chrome://extensions`. After that, run these from `server/`:
+## Tools
 
-- `npm run reload` - reload the extension from disk in all connected profiles, e.g. after a `git pull`
-- `npm run dev` - reload it on every change to `extension/`, for development
-- `npm test` - the e2e suite reloads it before it runs
+- **Tabs:** `tab_context`, `tabs_create`, `navigate`, `tabs_close`. Keep using the same `tabId` even if focus changes. Pass `profile` to `tabs_create` to choose a connected profile.
+- **Reading:** `get_page_text` extracts text. `read_page` and `find` return elements from the accessibility tree. `find` matches text. Element references such as `ref_12` reset on navigation.
+- **Interaction:** `form_input` sets form values. `computer` clicks, types, scrolls, and takes screenshots. Use element references or click coordinates from a screenshot at its original size.
+- **Inspection:** `javascript_tool` runs JavaScript in the page. `read_console_messages` and `read_network_requests` show activity captured since the bridge attached to the tab.
 
-The one exception: if an edit breaks the extension so badly that it can't start, it can't reload itself either, and needs one click on the reload button. Server changes never need any of this: each new client session starts the current code.
+## Working in Chrome
 
-## Testing
+New tabs open in the background by default. Ask the agent to use `active: true` if you want to watch. The 🌉 group marks tabs the agent creates. It turns orange during activity and blue after 30 seconds of quiet or when the server disconnects.
 
-`npm test` in `server/` runs two suites. `test:relay` needs no browser: fake extensions on a separate port exercise the connection layer and the `browse` prompt. `test:e2e` drives all 12 tools through the real extension and Chrome against an instrumented local page, asserting effects by reading page state back; it reloads the extension from disk first. [TESTING.md](TESTING.md) has what is covered and the log of what testing found.
+If an interaction opens another tab, look for `Note: {"openedTab":{"tabId":456,"host":"example.org"}}` in the result or the next page command on the source tab. Delayed popups can go unreported.
+
+Chrome displays a debugging banner while the extension is attached. The bridge answers agent-triggered JavaScript dialogs and reports them in tool results. If the page warns about unsaved changes, `navigate` leaves you on the page. **Retrying with `force: true` or closing the tab can discard those changes.**
+
+## Access and limits
+
+- `tab_context` reports only the selected tab, but an agent can access any known tab ID in a connected profile, subject to Chrome's restrictions. The 🌉 group is a visual marker, not a permission boundary. The bridge has no per-site allowlist or confirmation prompts.
+- The local WebSocket server checks the extension's origin to block web pages and other extensions. Local processes can impersonate the extension.
+- Each client starts a server process. The first owns the connection; others relay through it and can take over when it exits. Sessions can act on the same tab concurrently.
+- `read_page` and `find` cover the top-level page. Coordinate clicks can reach embedded frames. Clicking a link on a page with unsaved changes can bring the tab forward.
+
+## Updating and testing
+
+Run these commands from `server/`:
+
+- `npm run reload` reloads the extension from disk in all connected profiles after an update. Start a new client session to pick up server changes.
+- `npm run dev` reloads the extension as you edit it.
+- `npm test` runs the relay and end-to-end suites. The latter reloads the extension and uses Chrome. Leave that window untouched during the run.
+
+See the [testing guide](.agents/skills/test-browser-bridge/SKILL.md) for individual suites, isolated Chrome checks, and troubleshooting.

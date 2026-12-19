@@ -68,9 +68,8 @@ async function attach(tabId) {
   }
   t.attached = true;
   const cdp = (method, params) => chrome.debugger.sendCommand({ tabId }, method, params).catch(() => {});
-  // Focus emulation makes Chrome take mouse input on a hidden tab. Measured: a
-  // wheel scroll on a background tab never returned without it, 13ms with it.
-  // So the agent's tab never has to be switched to.
+  // Focus emulation lets background tabs process mouse input.
+  // Without it, wheel events can hang indefinitely.
   await Promise.all([cdp("Runtime.enable"), cdp("Network.enable"), cdp("Page.enable"), cdp("Emulation.setFocusEmulationEnabled", { enabled: true })]);
   return true;
 }
@@ -139,7 +138,7 @@ const ours = (g) => g?.title === MARK;
 
 async function groupTab(tabId, windowId) {
   const g = (await chrome.tabGroups.query({ windowId })).find(ours);
-  // Without createProperties a new group lands in the focused window, not the tab's.
+  // Set the window explicitly: Chrome otherwise groups tabs in the focused window.
   if (g) return chrome.tabs.group({ tabIds: tabId, groupId: g.id });
   await chrome.tabGroups.update(await chrome.tabs.group({ tabIds: tabId, createProperties: { windowId } }), IDLE);
 }
@@ -168,10 +167,8 @@ async function resetGroups() {
 resetGroups().catch(() => {});
 
 // ---- self-reporting --------------------------------------------------------
-// This extension's own failures show only on chrome://extensions, where
-// nothing automated can look. So it keeps what a person would see there:
-// uncaught errors, and (on request) what Chrome prints into its console, by
-// attaching the debugger to its own service worker. Read via "diagnostics".
+// Expose worker errors through diagnostics so tests can check extension health.
+// Attaching to the worker also captures errors Chrome logs without throwing.
 const self_ = { errors: [], console: [], target: null, droppedReplies: 0 };
 const logError = (e) => self_.errors.push({ ts: Date.now(), message: String(e?.message ?? e) }) > 50 && self_.errors.shift();
 self.addEventListener("error", (e) => logError(e.error ?? e.message));
@@ -255,7 +252,7 @@ const commands = {
     // Open in the window of the tab the agent last worked in, not in whichever
     // window happens to have focus.
     if (windowId == null && nearTabId != null) windowId = await chrome.tabs.get(nearTabId).then((t) => t.windowId, () => undefined);
-    // Only with no window open at all does the agent get one made; it never gets a window of its own otherwise.
+    // Reuse an open window: even a new window with focused: false can take focus.
     const t = (await chrome.windows.getAll()).length ? await chrome.tabs.create({ url, active, windowId }) : (await chrome.windows.create({ url })).tabs[0];
     tab(t.id);
     await groupTab(t.id, t.windowId);
@@ -313,15 +310,15 @@ const commands = {
     return t?.id ?? null;
   },
   version: async () => ({ version: VERSION, profileKey: await profileKey }),
+  // Check worker failures and replies dropped after a disconnect.
   diagnostics: ({ clear }) => {
     const out = { version: VERSION, errors: [...self_.errors], console: [...self_.console], droppedReplies: self_.droppedReplies };
     if (clear) self_.errors.length = self_.console.length = 0;
     return out;
   },
+  // Mirror Chrome's extension errors during a test run.
   "console.watch": ({ on = true }) => watchOwnConsole(on),
-  // Test hook for what the server link relies on: a refused fetch must not
-  // make Chrome print an error. If a Chrome release changes that, the e2e
-  // suite notices before a user's chrome://extensions page does.
+  // Verify that a refused connection check stays quiet in Chrome's console.
   probe: ({ port }) => fetch(`http://127.0.0.1:${port}/`, { cache: "no-store" }).then((r) => "resolved " + r.status, (e) => "rejected: " + e.message),
   reload: () => {
     // Re-reads the unpacked extension from disk. Answer first, then reload.
@@ -331,11 +328,8 @@ const commands = {
 };
 
 // ---- the server link -------------------------------------------------------
-// Chrome prints an error on chrome://extensions for every refused WebSocket,
-// and code can't catch or silence it. A refused fetch prints nothing
-// (measured, see TESTING.md). So knock with fetch, and open the WebSocket
-// only once a Browser Bridge server answers. With no agent session running,
-// that page stays clean, and the knock is cheap enough to repeat every 2s.
+// Probe with fetch before opening the WebSocket. Chrome logs each refused
+// WebSocket on chrome://extensions, while a refused fetch stays quiet.
 let ws = null;
 let connecting = false;
 
@@ -373,9 +367,8 @@ async function connect() {
       reply = { id: msg.id, error: String(err?.message ?? err) };
     }
     if (working && sock.readyState === 1) showWorking(msg.tabId).catch(() => {});
-    // Answer on the connection that asked, and only if it is still there. A
-    // command can outlive its connection, and its reply must not land on a
-    // newer connection with reused ids.
+    // Reply only on the original socket. A new connection can reuse this
+    // command's ID while the command is still running.
     if (sock.readyState === 1) sock.send(JSON.stringify(reply));
     else self_.droppedReplies++;
   };

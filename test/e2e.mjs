@@ -1,8 +1,5 @@
-// End-to-end test through the real extension and Chrome: every tool, every
-// computer action, element refs AND pixel coordinates, error paths. Needs
-// Chrome running with the Browser Bridge extension loaded. Works whether the
-// spawned server ends up primary or a peer of a live one, and only touches a
-// throwaway tab that it closes afterwards.
+// Exercise the tools in Chrome through the unpacked extension. Use disposable
+// background tabs and monitor the user's selected tab throughout the run.
 import { spawn, execSync } from "child_process";
 import { createServer } from "http";
 import { readFileSync } from "fs";
@@ -62,9 +59,7 @@ const rawCdp = (tabId, method, params = {}) => raw({ type: "cdp", tabId, method,
 const JXA = `ObjC.import("CoreGraphics"); const list = ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionOnScreenOnly, 0)); let menus = 0, panels = 0; for (let i = 0; i < list.count; i++) { const w = ObjC.deepUnwrap(list.objectAtIndex(i)); const o = String(w.kCGWindowOwnerName); if (o.includes("Chrome") && w.kCGWindowLayer == 101) menus++; if (o.includes("Open and Save Panel")) panels++; } JSON.stringify({menus: menus, panels: panels})`;
 const nativeUi = () => (process.platform === "darwin" ? JSON.parse(execSync(`osascript -l JavaScript -e '${JXA}'`).toString()) : null);
 const noNativeUi = async () => { await sleep(600); const n = nativeUi(); return n === null || (n.menus === 0 && n.panels === 0); };
-// The app the person is looking at, so the suite can prove it never took
-// focus. Only the app: a terminal's window title changes as it works, and
-// once made this check fail for that. macOS only.
+// Track the foreground app on macOS. Window titles can change independently of focus.
 const FRONT = `JSON.stringify(Application("System Events").applicationProcesses.whose({frontmost: true})[0].name())`;
 const frontApp = () => (process.platform === "darwin" ? JSON.parse(execSync(`osascript -l JavaScript -e '${FRONT}'`).toString()) : null);
 // What an agent does with a screenshot: look at the pixels, pick a point.
@@ -77,9 +72,8 @@ function locate(img, match) {
   }
   return { width, height, n, x: n ? sx / n : null, y: n ? sy / n : null };
 }
-// Loose on purpose: a tab that has never been shown renders in the primary
-// display's color space (Display P3 on a Mac), where sRGB lime reads about
-// (118, 250, 75) and magenta (234, 50, 248). See TESTING.md.
+// Allow for Display P3 as well as sRGB. Until first shown, a background tab
+// can render in the primary display's color space instead of its window's.
 const magenta = (r, g, b) => r > 200 && g < 90 && b > 200;
 const lime = (r, g, b) => r < 140 && g > 200 && b < 100;
 
@@ -166,9 +160,7 @@ try {
   check("no native menu or file picker open beforehand", !ui0 || (ui0.menus === 0 && ui0.panels === 0), ui0 ? JSON.stringify(ui0) : "not macOS: native UI checks are skipped");
   if (ui0 && (ui0.menus || ui0.panels)) throw new Error("a native menu or dialog is open in Chrome: click inside the window to dismiss it, then rerun");
 
-  // The suite works in the window the person is using, like an agent does: its
-  // tabs open in the background and stay there. A window of its own was
-  // measured to take focus even when created unfocused.
+  // Use the existing window to exercise the normal background-tab path.
   const front0 = frontApp();
   tabId = JSON.parse((await call("tabs_create")).txt).tabId;
   opened.add(tabId);
@@ -395,11 +387,8 @@ try {
   check("scroll up and left back to origin", (await js("scrollX + ',' + scrollY")) === "0,0");
 
   section("the tab stays in the background");
-  // Every check so far ran on a tab the person never saw. Chrome withholds mouse
-  // input from a hidden tab (a wheel scroll never returned) unless focus is
-  // emulated, which the extension turns on when it attaches. Chrome sometimes
-  // keeps covered tabs rendering anyway (tab previews, screen capture; it comes
-  // and goes within minutes), so the visibility state is recorded, not asserted.
+  // Chrome can keep background tabs rendering for previews or screen capture.
+  // Record visibility for diagnostics and assert input delivery and latency.
   const vis = await js("document.visibilityState");
   check("the test tab is still not the active one", (await tabInfo(tabId))?.active === false, vis === "hidden" ? "and Chrome stopped rendering it" : "though Chrome kept rendering it, so this run can't show the slow path");
   let tb = Date.now();
